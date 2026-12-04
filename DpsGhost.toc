@@ -5,5 +5,6 @@
 ## Version: 0.2
 ## IconTexture: Interface\Icons\Ability_Rogue_Sprint
 ## SavedVariablesPerCharacter: DpsGhostDB
+## X-Curse-Project-ID: 1850126
 
 DpsGhost.lua
