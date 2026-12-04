@@ -1366,6 +1366,22 @@ local function BuildConfig()
 
     -- One row per ghost: name and details, a DPS bar (scaled to your best
     -- ghost) and a cooldown timeline with each cooldown's icon and time.
+    -- Boss portraits: a model counts as loaded once the game reports a model
+    -- file for it. Until then (or if it never loads) the skull stays visible.
+    local function ModelReady(m)
+        if not m.GetModelFileID then return false end
+        local ok, fid = pcall(m.GetModelFileID, m)
+        return ok and fid ~= nil and not IsSecret(fid) and fid ~= 0
+    end
+    local function ShowPortrait(r)
+        r.badge:SetColorTexture(0.03, 0.03, 0.05, 1) -- dark backdrop behind the model
+        pcall(function()
+            r.model:SetPortraitZoom(1)
+            r.model:SetCamDistanceScale(1)
+            r.model:SetPosition(0, 0, 0)
+        end)
+    end
+
     local ROW_H, ROW_W = 96, GHOST_ROW_WIDTH
     local LEFT = 62 -- room for the badge on the left of each card
     local rowsUI = {}
@@ -1395,7 +1411,13 @@ local function BuildConfig()
         r.model = CreateFrame("PlayerModel", nil, r)
         r.model:SetSize(40, 40)
         r.model:SetPoint("CENTER", r.badgeFrame, "CENTER", 0, 0)
+        r.model.row = r
         r.model:Hide()
+        -- The game tells us when the model has really loaded; only then swap
+        -- the skull for the portrait's dark backdrop
+        r.model:SetScript("OnModelLoaded", function(self)
+            if self.npcID then ShowPortrait(self.row) end
+        end)
         r.rank = r:CreateFontString(nil, "OVERLAY")
         r.rank:SetFont(HEADING_FONT, 14, "OUTLINE")
         r.rank:SetPoint("TOP", r.badgeFrame, "BOTTOM", 0, -3)
@@ -1510,26 +1532,33 @@ local function BuildConfig()
             else
                 local g = e.g
                 r.name:SetText(g.label or e.key)
-                local shown = false
                 if not g.npcID then
                     g.npcID = NpcIdFromJournal(g.label, g.instance) -- remembered from now on
                 end
+                -- Skull (or dragon) first; it stays if the model never loads,
+                -- so a card is never an empty square
+                r.badge:SetTexture(g.instanceType == "raid" and "Interface\\Icons\\INV_Misc_Head_Dragon_01"
+                    or "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01")
                 if g.npcID then
-                    shown = pcall(function()
-                        r.model:ClearModel()
-                        r.model:SetCreature(g.npcID)
-                        r.model:SetPortraitZoom(1)
-                        r.model:SetCamDistanceScale(1)
-                        r.model:SetPosition(0, 0, 0)
+                    local m, id = r.model, g.npcID
+                    m.npcID = id
+                    m:Show()
+                    pcall(function()
+                        m:ClearModel()
+                        m:SetCreature(id)
                     end)
-                end
-                if shown then
-                    r.badge:SetColorTexture(0.03, 0.03, 0.05, 1) -- dark backdrop behind the model
-                    r.model:Show()
+                    if ModelReady(m) then ShowPortrait(r) end
+                    -- Not there yet: try once more in a second
+                    m.token = (m.token or 0) + 1
+                    local token = m.token
+                    C_Timer.After(1, function()
+                        if m.token ~= token or m.npcID ~= id then return end
+                        if not ModelReady(m) then pcall(m.SetCreature, m, id) end
+                        if ModelReady(m) then ShowPortrait(r) end
+                    end)
                 else
+                    r.model.npcID = nil
                     r.model:Hide()
-                    r.badge:SetTexture(g.instanceType == "raid" and "Interface\\Icons\\INV_Misc_Head_Dragon_01"
-                        or "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01")
                 end
                 local rank = rankOf[e.key] or 0
                 local rc = (rank == 1 and "|cffffd100") or (rank == 2 and "|cffd8d8e8")
