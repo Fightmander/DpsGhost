@@ -360,6 +360,31 @@ local function NpcIdFromGUID(guid)
     if kind == "Creature" or kind == "Vehicle" then return tonumber(npcID) end
 end
 
+-- Ghosts recorded before the boss was saved: look the boss up by name in
+-- the Forever Dungeon Journal addon's data, if it's installed. Its table is
+-- shared as ForeverDungeonJournal_NS.DB[instance].bosses = { {name, npcID, aliases} }
+local function NpcIdFromJournal(bossName, instance)
+    local ns = _G.ForeverDungeonJournal_NS
+    if not (bossName and type(ns) == "table" and type(ns.DB) == "table") then return nil end
+    local function search(dungeon)
+        if type(dungeon) ~= "table" or type(dungeon.bosses) ~= "table" then return nil end
+        for _, b in ipairs(dungeon.bosses) do
+            if type(b) == "table" and b.npcID then
+                if b.name == bossName then return b.npcID end
+                for _, alias in ipairs(b.aliases or {}) do
+                    if alias == bossName then return b.npcID end
+                end
+            end
+        end
+    end
+    local id = instance and search(ns.DB[instance])
+    if id then return id end
+    for _, dungeon in pairs(ns.DB) do
+        id = search(dungeon)
+        if id then return id end
+    end
+end
+
 local function CaptureBoss(f)
     if not f or f.npcID or (f.bossTries or 0) > 300 then return end
     f.bossTries = (f.bossTries or 0) + 1
@@ -752,6 +777,7 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
         if db.listFilter == nil then db.listFilter = "all" end
         if db.listSort == nil then db.listSort = "newest" end
         if db.listInstance == nil then db.listInstance = "all" end
+        if db.listBoss == nil then db.listBoss = "all" end
         local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
         db.diag = { version = meta and meta(ADDON_NAME, "Version") or "?", started = date("%Y-%m-%d %H:%M:%S"),
             hasDamageMeter = DM ~= nil }
@@ -987,7 +1013,8 @@ local function SortedGhosts()
         -- The instance filter only applies while showing dungeons or raids
         local instOk = db.listFilter == "all" or db.listInstance == "all"
             or (g.instance or "Unknown") == db.listInstance
-        if typeOk and instOk then
+        local bossOk = db.listFilter == "all" or db.listBoss == "all" or g.label == db.listBoss
+        if typeOk and instOk and bossOk then
             table.insert(list, { key = key, g = g })
         end
     end
@@ -1270,7 +1297,7 @@ local function BuildConfig()
     showLabel:SetText("Show")
     local showB = AddDropdown(f, 130, function() return FILTERS end,
         function() return db.listFilter end,
-        function(v) db.listFilter = v db.listInstance = "all" page = 1 end)
+        function(v) db.listFilter = v db.listInstance = "all" db.listBoss = "all" page = 1 end)
     showB:SetPoint("LEFT", showLabel, "RIGHT", 8, 0)
 
     local sortLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1298,14 +1325,41 @@ local function BuildConfig()
     local instLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     instLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 6)
     instLabel:SetText("Instance")
-    local instB = AddDropdown(f, 230, InstanceOptions,
-        function() return db.listInstance end, function(v) db.listInstance = v page = 1 end)
+    local instB = AddDropdown(f, 190, InstanceOptions,
+        function() return db.listInstance end,
+        function(v) db.listInstance = v db.listBoss = "all" page = 1 end)
     instB:SetPoint("LEFT", instLabel, "RIGHT", 8, 0)
-    -- Hidden while showing everything
+
+    -- Boss: the bosses you have ghosts for, within the chosen type/instance
+    local function BossOptions()
+        local seen, names = {}, {}
+        for _, g in pairs(db.ghosts) do
+            local inInst = db.listInstance == "all" or (g.instance or "Unknown") == db.listInstance
+            if g.instanceType == db.listFilter and inInst and g.label and not seen[g.label] then
+                seen[g.label] = true
+                table.insert(names, g.label)
+            end
+        end
+        table.sort(names)
+        local opts = { { value = "all", text = "All bosses" } }
+        for _, n in ipairs(names) do table.insert(opts, { value = n, text = n }) end
+        return opts
+    end
+
+    local bossLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bossLabel:SetPoint("LEFT", instB, "RIGHT", 18, 0)
+    bossLabel:SetText("Boss")
+    local bossB = AddDropdown(f, 200, BossOptions,
+        function() return db.listBoss end, function(v) db.listBoss = v page = 1 end)
+    bossB:SetPoint("LEFT", bossLabel, "RIGHT", 8, 0)
+
+    -- Both hidden while showing everything
     table.insert(refreshers, { Refresh = function()
         local active = db.listFilter ~= "all"
         instLabel:SetShown(active)
         instB:SetShown(active)
+        bossLabel:SetShown(active)
+        bossB:SetShown(active)
     end })
     f:HookScript("OnHide", function() if dropMenu then dropMenu:Hide() end end)
     y = y - 32
@@ -1457,6 +1511,9 @@ local function BuildConfig()
                 local g = e.g
                 r.name:SetText(g.label or e.key)
                 local shown = false
+                if not g.npcID then
+                    g.npcID = NpcIdFromJournal(g.label, g.instance) -- remembered from now on
+                end
                 if g.npcID then
                     shown = pcall(function()
                         r.model:ClearModel()

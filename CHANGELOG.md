@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11 (beta)
+- Boss dropdown: when Show is Dungeons or Raids, pick a single boss (within
+  the chosen instance). Defaults to All bosses.
+- Boss portraits for older ghosts too: if the Forever Dungeon Journal addon
+  is installed, the boss is looked up there by name.
+
 ## 0.10 (beta)
 - Show, Sort and Instance are now dropdown lists in the Dungeon Journal's
   style: a dark box with a down arrow that opens a list, current choice
