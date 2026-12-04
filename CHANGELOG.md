@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7 (beta)
+- Potions on the timeline: drinking a potion during a boss fight is now
+  recorded with the potion's own icon and name, in a blue frame (trinkets
+  stay gold, spells have no frame).
+- The addon learns which potions you carry at each boss pull, so even the
+  last potion of a stack is recognized.
+- The test race shows a sample potion.
+
 ## 0.6 (beta)
 - Show and sort your ghosts in the settings window: show All, Dungeons or
   Raids, and sort by Newest, Oldest, By instance or Highest DPS.

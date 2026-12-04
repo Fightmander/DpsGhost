@@ -219,6 +219,19 @@ local function CdName(cd)
     return (cd.item and ItemNameOf(cd.item)) or SpellNameOf(cd.id)
 end
 
+-- Frame around item marks: gold for trinkets, blue for potions, none for spells
+local function CdFrameColor(cd)
+    if not cd.item then return nil end
+    if cd.kind == "potion" then return 0.3, 0.65, 1 end
+    return 1, 0.82, 0.2 -- trinket (marks from 0.5 have no kind)
+end
+
+local function CdKindText(cd)
+    if cd.kind == "potion" then return "Potion" end
+    if cd.item then return "Trinket" end
+    return nil
+end
+
 local markers = {}
 local function Marker(i)
     if not markers[i] then
@@ -251,8 +264,10 @@ local function DrawTimeline(ghostCds, myCds, elapsed, span)
                 m:ClearAllPoints()
                 m:SetPoint("CENTER", tl, "TOPLEFT", (cd.t / span) * w, y)
                 m:Show()
+                local r, g, b = CdFrameColor(cd)
+                if r then m.border:SetColorTexture(r, g, b, 0.9) end
                 m.border:SetAlpha(alpha)
-                m.border:SetShown(cd.item ~= nil)
+                m.border:SetShown(r ~= nil)
             end
         end
     end
@@ -412,6 +427,52 @@ local function TrinketForSpell(spellID)
     end
 end
 
+-- Potions: like trinkets, their cooldown belongs to the item. Learn which
+-- spell each potion in your bags casts (kept for the session, so the last
+-- potion of a stack is still recognized after it's gone from the bags).
+local potionBySpell = {} -- [use spellID] = potion itemID
+local potionsDirty = true
+local Bag = C_Container or {}
+local BagSlots = Bag.GetContainerNumSlots or GetContainerNumSlots
+local BagItemID = Bag.GetContainerItemID or GetContainerItemID
+
+local function IsPotion(itemID)
+    if C_Item and C_Item.GetItemInfoInstant then
+        local _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
+        return classID == 0 and subClassID == 1 -- Consumable > Potion
+    elseif GetItemInfoInstant then
+        local _, _, _, _, _, classID, subClassID = GetItemInfoInstant(itemID)
+        return classID == 0 and subClassID == 1
+    end
+    return false
+end
+
+local function ItemUseSpell(itemID)
+    if C_Item and C_Item.GetItemSpell then
+        local _, sid = C_Item.GetItemSpell(itemID)
+        return sid
+    elseif GetItemSpell then
+        local _, sid = GetItemSpell(itemID)
+        return sid
+    end
+end
+
+local function ScanPotions()
+    potionsDirty = false
+    if not (BagSlots and BagItemID) then return end
+    for bag = 0, 5 do
+        local slots = BagSlots(bag) or 0
+        if IsSecret(slots) then slots = 0 end
+        for slot = 1, slots do
+            local itemID = BagItemID(bag, slot)
+            if itemID and not IsSecret(itemID) and IsPotion(itemID) then
+                local sid = ItemUseSpell(itemID)
+                if sid and not IsSecret(sid) then potionBySpell[sid] = itemID end
+            end
+        end
+    end
+end
+
 local function OnSpellCast(spellID)
     local f = fight
     if not f then return end
@@ -421,8 +482,16 @@ local function OnSpellCast(spellID)
 
     local trinket = TrinketForSpell(spellID)
     if trinket then
-        if #f.cds < MAX_MARKS then table.insert(f.cds, { t = t, id = spellID, item = trinket }) end
+        if #f.cds < MAX_MARKS then table.insert(f.cds, { t = t, id = spellID, item = trinket, kind = "trinket" }) end
         Diag("lastTrinket", string.format("%s at %s", tostring(ItemNameOf(trinket) or trinket), Clock(t)))
+        return
+    end
+
+    if not potionBySpell[spellID] and potionsDirty then ScanPotions() end
+    local potion = potionBySpell[spellID]
+    if potion then
+        if #f.cds < MAX_MARKS then table.insert(f.cds, { t = t, id = spellID, item = potion, kind = "potion" }) end
+        Diag("lastPotion", string.format("%s at %s", tostring(ItemNameOf(potion) or potion), Clock(t)))
         return
     end
 
@@ -624,6 +693,7 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("ADDON_LOADED")
 ev:RegisterEvent("ENCOUNTER_START")
 ev:RegisterEvent("ENCOUNTER_END")
+ev:RegisterEvent("BAG_UPDATE")
 if ev.RegisterUnitEvent then
     ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 else
@@ -664,8 +734,11 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
         end
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         if a1 == "player" then OnSpellCast(a3) end
+    elseif event == "BAG_UPDATE" then
+        potionsDirty = true
     elseif event == "ENCOUNTER_START" then
         BossStart(a1, a2, a3)
+        ScanPotions() -- learn the potions you're carrying into the fight
     elseif event == "ENCOUNTER_END" then
         if fight then
             local f = fight
@@ -698,9 +771,11 @@ local config, RefreshConfig -- settings window, built on first open
 local function StartTest()
     -- Sample cooldowns: Rapid Fire and Arcane Power icons, a little apart
     testRace = { start = GetTime(), length = 12, myDps = 1050,
-        cds = { { t = 3, id = 3045 }, { t = 4, id = 3045, item = 21180 }, { t = 8, id = 12042 } },
+        cds = { { t = 3, id = 3045 }, { t = 4, id = 3045, item = 21180, kind = "trinket" },
+            { t = 8, id = 12042 }, { t = 10, id = 3045, item = 13444, kind = "potion" } },
         ghost = { dps = 1000, duration = 12,
-            cds = { { t = 2, id = 3045 }, { t = 2.5, id = 3045, item = 21180 }, { t = 6, id = 12042 } } } }
+            cds = { { t = 2, id = 3045 }, { t = 2.5, id = 3045, item = 21180, kind = "trinket" },
+                { t = 6, id = 12042 }, { t = 9, id = 3045, item = 13444, kind = "potion" } } } }
     race.title:SetText("Test race")
     race:Show()
 end
@@ -1041,7 +1116,8 @@ local function BuildConfig()
         ic:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:SetText(CdName(self.cd))
-            GameTooltip:AddLine((self.cd.item and "Trinket used at " or "Used at ") .. Clock(self.cd.t), 1, 1, 1)
+            local kind = CdKindText(self.cd)
+            GameTooltip:AddLine((kind and (kind .. " used at ") or "Used at ") .. Clock(self.cd.t), 1, 1, 1)
             GameTooltip:Show()
         end)
         ic:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1095,7 +1171,9 @@ local function BuildConfig()
                     local ic = CooldownIcon(r, n)
                     ic.cd = cd
                     ic.tex:SetTexture(CdIcon(cd))
-                    ic.border:SetShown(cd.item ~= nil)
+                    local fr, fg, fb = CdFrameColor(cd)
+                    if fr then ic.border:SetColorTexture(fr, fg, fb, 0.9) end
+                    ic.border:SetShown(fr ~= nil)
                     ic.time:SetText(Clock(cd.t))
                     ic:ClearAllPoints()
                     ic:SetPoint("CENTER", r.tl, "LEFT", math.min(cd.t / dur, 1) * w, 0)
