@@ -195,12 +195,41 @@ local function SpellNameOf(id)
     return "Spell " .. id
 end
 
+local function ItemIconOf(itemID)
+    local icon
+    if C_Item and C_Item.GetItemIconByID then icon = C_Item.GetItemIconByID(itemID) end
+    if not icon and GetItemIcon then icon = GetItemIcon(itemID) end
+    return icon
+end
+
+local function ItemNameOf(itemID)
+    if C_Item and C_Item.GetItemNameByID then
+        local n = C_Item.GetItemNameByID(itemID)
+        if n then return n end
+    end
+    if GetItemInfo then return (GetItemInfo(itemID)) end
+end
+
+-- A cooldown mark is a spell, or an item (trinket) when cd.item is set
+local function CdIcon(cd)
+    return (cd.item and ItemIconOf(cd.item)) or SpellIconOf(cd.id)
+end
+
+local function CdName(cd)
+    return (cd.item and ItemNameOf(cd.item)) or SpellNameOf(cd.id)
+end
+
 local markers = {}
 local function Marker(i)
     if not markers[i] then
         local m = tl:CreateTexture(nil, "ARTWORK")
         m:SetSize(16, 16)
         m:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        -- Gold frame shown behind trinkets
+        m.border = tl:CreateTexture(nil, "BORDER")
+        m.border:SetPoint("TOPLEFT", m, "TOPLEFT", -2, 2)
+        m.border:SetPoint("BOTTOMRIGHT", m, "BOTTOMRIGHT", 2, -2)
+        m.border:SetColorTexture(1, 0.82, 0.2, 0.9)
         markers[i] = m
     end
     return markers[i]
@@ -216,18 +245,20 @@ local function DrawTimeline(ghostCds, myCds, elapsed, span)
             if cd.t <= upTo then
                 n = n + 1
                 local m = Marker(n)
-                m:SetTexture(SpellIconOf(cd.id))
+                m:SetTexture(CdIcon(cd))
                 m:SetDesaturated(faded)
                 m:SetAlpha(alpha)
                 m:ClearAllPoints()
                 m:SetPoint("CENTER", tl, "TOPLEFT", (cd.t / span) * w, y)
                 m:Show()
+                m.border:SetAlpha(alpha)
+                m.border:SetShown(cd.item ~= nil)
             end
         end
     end
     place(ghostCds, -10, 0.5, true, span)   -- the ghost's whole run, ahead of time
     place(myCds, -28, 1, false, elapsed)     -- yours, as they happen
-    for i = n + 1, #markers do markers[i]:Hide() end
+    for i = n + 1, #markers do markers[i]:Hide() markers[i].border:Hide() end
     tl.now:ClearAllPoints()
     tl.now:SetPoint("TOP", tl, "TOPLEFT", math.min(elapsed / span, 1) * w, 0)
 end
@@ -346,12 +377,41 @@ local function IsBigCooldown(id)
     return big
 end
 
+-- Trinkets: their cooldown belongs to the item, not the spell, so the spell
+-- check below misses them. Match the cast against both trinket slots instead.
+local TRINKET_SLOTS = { 13, 14 }
+
+local function TrinketForSpell(spellID)
+    for _, slot in ipairs(TRINKET_SLOTS) do
+        local itemID = GetInventoryItemID("player", slot)
+        if itemID and not IsSecret(itemID) then
+            local useSpell
+            if C_Item and C_Item.GetItemSpell then
+                local _, sid = C_Item.GetItemSpell(itemID)
+                useSpell = sid
+            elseif GetItemSpell then
+                local _, sid = GetItemSpell(itemID)
+                useSpell = sid
+            end
+            if useSpell and useSpell == spellID then return itemID end
+        end
+    end
+end
+
 local function OnSpellCast(spellID)
     local f = fight
     if not f then return end
     if spellID == nil or IsSecret(spellID) then Diag("castSpellHidden", true) return end
     Diag("castSpellHidden", false)
     local t = GetTime() - f.start
+
+    local trinket = TrinketForSpell(spellID)
+    if trinket then
+        if #f.cds < MAX_MARKS then table.insert(f.cds, { t = t, id = spellID, item = trinket }) end
+        Diag("lastTrinket", string.format("%s at %s", tostring(ItemNameOf(trinket) or trinket), Clock(t)))
+        return
+    end
+
     -- Check a moment later, once the cooldown has started
     C_Timer.After(0.2, function()
         if #f.cds < MAX_MARKS and IsBigCooldown(spellID) then
@@ -372,7 +432,7 @@ local function CompareCooldowns(mine, ghostCds)
         if not seen[cd.id] and #parts < 3 then
             seen[cd.id] = true
             local you = firstMine[cd.id]
-            table.insert(parts, string.format("%s %s (ghost %s)", SpellNameOf(cd.id),
+            table.insert(parts, string.format("%s %s (ghost %s)", CdName(cd),
                 you and Clock(you) or "not used", Clock(cd.t)))
         end
     end
@@ -610,8 +670,9 @@ local config, RefreshConfig -- settings window, built on first open
 local function StartTest()
     -- Sample cooldowns: Rapid Fire and Arcane Power icons, a little apart
     testRace = { start = GetTime(), length = 12, myDps = 1050,
-        cds = { { t = 3, id = 3045 }, { t = 8, id = 12042 } },
-        ghost = { dps = 1000, duration = 12, cds = { { t = 2, id = 3045 }, { t = 6, id = 12042 } } } }
+        cds = { { t = 3, id = 3045 }, { t = 4, id = 3045, item = 21180 }, { t = 8, id = 12042 } },
+        ghost = { dps = 1000, duration = 12,
+            cds = { { t = 2, id = 3045 }, { t = 2.5, id = 3045, item = 21180 }, { t = 6, id = 12042 } } } }
     race.title:SetText("Test race")
     race:Show()
 end
@@ -866,6 +927,11 @@ local function BuildConfig()
         if ic then return ic end
         ic = CreateFrame("Button", nil, r.tl)
         ic:SetSize(18, 18)
+        -- Gold frame behind trinket icons, so items stand out from spells
+        ic.border = ic:CreateTexture(nil, "BACKGROUND")
+        ic.border:SetPoint("TOPLEFT", ic, "TOPLEFT", -2, 2)
+        ic.border:SetPoint("BOTTOMRIGHT", ic, "BOTTOMRIGHT", 2, -2)
+        ic.border:SetColorTexture(1, 0.82, 0.2, 0.9)
         ic.tex = ic:CreateTexture(nil, "ARTWORK")
         ic.tex:SetAllPoints(ic)
         ic.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -873,8 +939,8 @@ local function BuildConfig()
         ic.time:SetPoint("TOP", ic, "BOTTOM", 0, -1)
         ic:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText(SpellNameOf(self.spell))
-            GameTooltip:AddLine("Used at " .. Clock(self.t), 1, 1, 1)
+            GameTooltip:SetText(CdName(self.cd))
+            GameTooltip:AddLine((self.cd.item and "Trinket used at " or "Used at ") .. Clock(self.cd.t), 1, 1, 1)
             GameTooltip:Show()
         end)
         ic:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -915,8 +981,9 @@ local function BuildConfig()
                 for _, cd in ipairs(g.cds or {}) do
                     n = n + 1
                     local ic = CooldownIcon(r, n)
-                    ic.spell, ic.t = cd.id, cd.t
-                    ic.tex:SetTexture(SpellIconOf(cd.id))
+                    ic.cd = cd
+                    ic.tex:SetTexture(CdIcon(cd))
+                    ic.border:SetShown(cd.item ~= nil)
                     ic.time:SetText(Clock(cd.t))
                     ic:ClearAllPoints()
                     ic:SetPoint("CENTER", r.tl, "LEFT", math.min(cd.t / dur, 1) * w, 0)

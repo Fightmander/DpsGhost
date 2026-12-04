@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5 (beta)
+- Trinkets on the timeline: using an equipped trinket is now recorded, with
+  the trinket's own icon and name and a gold frame so items stand out from
+  spells. Before, trinkets could be missed because their cooldown belongs to
+  the item, not the spell.
+- The test race shows a sample trinket.
+
 ## 0.4 (beta)
 - Bigger settings window. Each ghost now shows a DPS bar (scaled to your best
   ghost), its total damage and kill time, and a cooldown timeline with each
