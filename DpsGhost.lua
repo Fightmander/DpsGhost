@@ -712,7 +712,9 @@ end)
 ------------------------------------------------------------------------
 
 local refreshers = {}
-local GHOST_LINES = 8
+local GHOST_ROWS = 5          -- ghosts shown per page in the settings window
+local CONFIG_WIDTH = 560
+local GHOST_ROW_WIDTH = CONFIG_WIDTH - 36
 
 function RefreshConfig() -- assigns the local declared above
     for _, w in ipairs(refreshers) do w:Refresh() end
@@ -763,7 +765,7 @@ local function BuildConfig()
 
     local y = -34
     AddCheck(f, 16, y, "Enabled", function() return db.enabled end, function(v) db.enabled = v end)
-    AddCheck(f, 190, y, "Sound on new best", function() return db.sound end, function(v) db.sound = v end)
+    AddCheck(f, 300, y, "Sound on new best", function() return db.sound end, function(v) db.sound = v end)
     y = y - 26
     local info = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     info:SetPoint("TOPLEFT", f, "TOPLEFT", 22, y - 5)
@@ -790,36 +792,144 @@ local function BuildConfig()
     local header = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     header:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
     header:SetText("Your ghosts (best runs)")
-    y = y - 20
 
-    local lines = {}
-    for i = 1, GHOST_LINES do
-        local fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        fs:SetPoint("TOPLEFT", f, "TOPLEFT", 22, y)
-        fs:SetWidth(310)
-        fs:SetJustifyH("LEFT")
-        lines[i] = fs
-        y = y - 16
+    -- Paging, when there are more ghosts than rows
+    local page = 1
+    local pageText = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    pageText:SetPoint("TOPRIGHT", f, "TOPRIGHT", -62, y - 2)
+    local prevB = AddButton(f, 24, "<", function() page = page - 1 RefreshConfig() end)
+    prevB:SetPoint("RIGHT", pageText, "LEFT", -6, 0)
+    local nextB = AddButton(f, 24, ">", function() page = page + 1 RefreshConfig() end)
+    nextB:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, y + 4)
+    y = y - 24
+
+    -- One row per ghost: name and details, a DPS bar (scaled to your best
+    -- ghost) and a cooldown timeline with each cooldown's icon and time.
+    local ROW_H, ROW_W = 84, GHOST_ROW_WIDTH
+    local rowsUI = {}
+    for i = 1, GHOST_ROWS do
+        local r = CreateFrame("Frame", nil, f)
+        r:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
+        r:SetSize(ROW_W, ROW_H - 6)
+        r.bg = r:CreateTexture(nil, "BACKGROUND")
+        r.bg:SetAllPoints(r)
+        r.bg:SetColorTexture(1, 1, 1, 0.04)
+
+        r.name = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        r.name:SetPoint("TOPLEFT", r, "TOPLEFT", 6, -5)
+        r.info = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.info:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -6)
+
+        r.bar = CreateFrame("StatusBar", nil, r)
+        r.bar:SetPoint("TOPLEFT", r, "TOPLEFT", 6, -22)
+        r.bar:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -22)
+        r.bar:SetHeight(14)
+        r.bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+        r.bar:SetStatusBarColor(0.75, 0.6, 1, 0.8)
+        r.bar.bg = r.bar:CreateTexture(nil, "BACKGROUND")
+        r.bar.bg:SetAllPoints(r.bar)
+        r.bar.bg:SetColorTexture(1, 1, 1, 0.08)
+        r.bar.text = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.bar.text:SetPoint("LEFT", r.bar, "LEFT", 4, 0)
+
+        -- Timeline: 0:00 on the left, the kill time on the right
+        r.tl = CreateFrame("Frame", nil, r)
+        r.tl:SetPoint("TOPLEFT", r, "TOPLEFT", 14, -42)
+        r.tl:SetPoint("TOPRIGHT", r, "TOPRIGHT", -14, -42)
+        r.tl:SetHeight(20)
+        r.tl.line = r.tl:CreateTexture(nil, "BORDER")
+        r.tl.line:SetPoint("LEFT", r.tl, "LEFT", 0, 0)
+        r.tl.line:SetPoint("RIGHT", r.tl, "RIGHT", 0, 0)
+        r.tl.line:SetHeight(2)
+        r.tl.line:SetColorTexture(1, 1, 1, 0.2)
+        r.tl.startText = r.tl:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        r.tl.startText:SetPoint("TOPLEFT", r.tl, "BOTTOMLEFT", -6, 0)
+        r.tl.startText:SetText("0:00")
+        r.tl.endText = r.tl:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        r.tl.endText:SetPoint("TOPRIGHT", r.tl, "BOTTOMRIGHT", 6, 0)
+        r.none = r.tl:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        r.none:SetPoint("CENTER", r.tl, "CENTER", 0, 6)
+        r.none:SetText("no cooldowns recorded on this kill")
+        r.icons = {}
+
+        r:Hide()
+        rowsUI[i] = r
+        y = y - ROW_H
     end
+
+    local empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    empty:SetPoint("TOPLEFT", rowsUI[1], "TOPLEFT", 6, -8)
+    empty:SetText("None yet - kill a dungeon or raid boss to set one.")
+
+    local function CooldownIcon(r, n)
+        local ic = r.icons[n]
+        if ic then return ic end
+        ic = CreateFrame("Button", nil, r.tl)
+        ic:SetSize(18, 18)
+        ic.tex = ic:CreateTexture(nil, "ARTWORK")
+        ic.tex:SetAllPoints(ic)
+        ic.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        ic.time = ic:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        ic.time:SetPoint("TOP", ic, "BOTTOM", 0, -1)
+        ic:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(SpellNameOf(self.spell))
+            GameTooltip:AddLine("Used at " .. Clock(self.t), 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        ic:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        r.icons[n] = ic
+        return ic
+    end
+
     local ghostList = { Refresh = function()
         local list = SortedGhosts()
-        for i = 1, GHOST_LINES do
-            local e = list[i]
-            if e then
-                lines[i]:SetText(string.format("%s  |cffffd100%s DPS|r  |cff888888%s, %s|r",
-                    e.g.label or e.key, Short(e.g.dps), Clock(e.g.duration or 0), e.g.date or "?"))
-            elseif i == 1 then
-                lines[i]:SetText("|cff888888None yet - kill a dungeon or raid boss to set one.|r")
+        local pages = math.max(1, math.ceil(#list / GHOST_ROWS))
+        page = math.max(1, math.min(page, pages))
+        pageText:SetText(pages > 1 and string.format("page %d / %d", page, pages) or "")
+        prevB:SetShown(pages > 1 and page > 1)
+        nextB:SetShown(pages > 1 and page < pages)
+        empty:SetShown(#list == 0)
+
+        local maxDps = 0
+        for _, e in ipairs(list) do maxDps = math.max(maxDps, e.g.dps or 0) end
+
+        for i = 1, GHOST_ROWS do
+            local r = rowsUI[i]
+            local e = list[(page - 1) * GHOST_ROWS + i]
+            if not e then
+                r:Hide()
             else
-                lines[i]:SetText("")
+                local g = e.g
+                r.name:SetText(g.label or e.key)
+                r.info:SetText(string.format("|cff888888kill time %s  -  %s|r", Clock(g.duration or 0), g.date or "?"))
+                r.bar:SetMinMaxValues(0, maxDps > 0 and maxDps or 1)
+                r.bar:SetValue(g.dps or 0)
+                r.bar.text:SetText(string.format("|cffffd100%s DPS|r  (%s damage)", Short(g.dps or 0), Short(g.total or 0)))
+                r.tl.endText:SetText(Clock(g.duration or 0))
+
+                local w = r.tl:GetWidth()
+                if not w or w <= 0 then w = ROW_W - 28 end
+                local dur = math.max(g.duration or 1, 1)
+                local n = 0
+                for _, cd in ipairs(g.cds or {}) do
+                    n = n + 1
+                    local ic = CooldownIcon(r, n)
+                    ic.spell, ic.t = cd.id, cd.t
+                    ic.tex:SetTexture(SpellIconOf(cd.id))
+                    ic.time:SetText(Clock(cd.t))
+                    ic:ClearAllPoints()
+                    ic:SetPoint("CENTER", r.tl, "LEFT", math.min(cd.t / dur, 1) * w, 0)
+                    ic:Show()
+                end
+                for k = n + 1, #r.icons do r.icons[k]:Hide() end
+                r.none:SetShown(n == 0)
+                r:Show()
             end
-        end
-        if #list > GHOST_LINES then
-            lines[GHOST_LINES]:SetText(string.format("|cff888888...and %d more (/ghost list)|r", #list - GHOST_LINES + 1))
         end
     end }
     table.insert(refreshers, ghostList)
-    y = y - 10
+    y = y - 8
 
     local del = AddButton(f, 170, "", function()
         if GetTime() < deleteArmedUntil then
@@ -844,7 +954,7 @@ local function BuildConfig()
     end)
     y = y - 30
 
-    f:SetSize(360, -y + 16)
+    f:SetSize(CONFIG_WIDTH, -y + 16)
     f:SetScript("OnShow", RefreshConfig)
     f:Hide()
     return f

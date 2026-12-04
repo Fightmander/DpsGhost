@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4 (beta)
+- Bigger settings window. Each ghost now shows a DPS bar (scaled to your best
+  ghost), its total damage and kill time, and a cooldown timeline with each
+  cooldown's icon and time. Hover an icon for the spell name.
+- Ghosts are listed 5 per page, with page buttons when you have more.
+
 ## 0.3 (beta)
 - Cooldown marks: every spell or item you use with a cooldown of 30s or more
   (big damage spells, trinkets, potions) is saved with its time in the fight.
