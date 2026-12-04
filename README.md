@@ -15,6 +15,9 @@ damage on every boss**, like the ghost car in a racing game.
 - A timeline under the bars marks your cooldowns (30s or longer: big damage
   spells, trinkets, potions): the ghost's as faded icons, yours as you press
   them. The results compare timings, e.g. "Rapid Fire 0:15 (ghost 0:12)".
+- Click a boss in the settings window to see that kill's **damage by spell**,
+  like a damage meter: each spell's damage and share of your total, pet
+  damage in green.
 
 During combat WoW Forever hides exact damage numbers from addons. DPS Ghost
 hands your damage straight to the bar, which the game draws, so it never reads

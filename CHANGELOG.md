@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13 (beta)
+- Damage by spell: click a boss's card in the settings window to open a
+  damage-meter style breakdown of that kill beside the window: each spell's
+  icon, damage and share of your total (top 20 spells). Pet damage is green.
+  Hover a spell for its DPS. Recorded for kills from this version on.
+- Cooldown times on the cards no longer overlap: a label too close to the one
+  before it is skipped (hover the icon for its time).
+- `/ghost probe` also checks the spell breakdown.
+
 ## 0.12 (beta)
 - Boss portraits no longer show an empty square: the skull or dragon stays
   until the boss's 3D model has loaded, and loading is retried once.

@@ -113,6 +113,72 @@ local function ReadFinishedFight()
     return nil
 end
 
+-- Field names of a table, for diagnostics when the meter answers in an
+-- unexpected shape
+local function KeysOf(t)
+    if type(t) ~= "table" then return type(t) end
+    local keys = {}
+    for k in pairs(t) do table.insert(keys, tostring(k)) end
+    table.sort(keys)
+    return table.concat(keys, ",")
+end
+
+-- Your damage broken down by spell for the fight that just ended, like a
+-- damage meter's spell view. Read after combat, when the values are no
+-- longer hidden. Returns { {id, amt, pet}, ... } biggest first, or nil.
+local SPELLS_KEPT = 20
+local function ReadSpells()
+    if not DM then Diag("spells", "no damage meter") return nil end
+    local guid = UnitGUID("player")
+    local src, from
+    if DM.GetCombatSessionSourceFromType then
+        local ok, s = pcall(DM.GetCombatSessionSourceFromType, SESSION_CURRENT, TYPE_DAMAGE, guid)
+        if ok and type(s) == "table" then src, from = s, "type" else DiagError("SourceFromType: " .. tostring(s)) end
+    end
+    if not src and DM.GetCombatSessionSourceFromID and DM.GetAvailableCombatSessions then
+        local ok, list = pcall(DM.GetAvailableCombatSessions)
+        if ok and type(list) == "table" and #list > 0 then
+            local ok2, s = pcall(DM.GetCombatSessionSourceFromID, list[#list].sessionID, TYPE_DAMAGE, guid)
+            if ok2 and type(s) == "table" then src, from = s, "id" else DiagError("SourceFromID: " .. tostring(s)) end
+        end
+    end
+    if not src then
+        -- Some versions may put the spells on the session's own entry
+        local mine = MySource(GetSession(SESSION_CURRENT))
+        if mine and type(mine.combatSpells) == "table" then src, from = mine, "session" end
+    end
+    local spells = src and (src.combatSpells or src.spells)
+    if type(spells) ~= "table" then
+        Diag("spells", "no spell list; source fields: " .. KeysOf(src))
+        return nil
+    end
+    Diag("spellFields", KeysOf(spells[1]))
+
+    -- Merge repeats of the same spell (same pet), then biggest first
+    local byKey, out, hidden = {}, {}, 0
+    for _, sp in ipairs(spells) do
+        local id, amt, pet = sp.spellID, sp.totalAmount, sp.creatureName
+        if IsSecret(id) or IsSecret(amt) then
+            hidden = hidden + 1
+        elseif id and type(amt) == "number" and amt > 0 then
+            if IsSecret(pet) or type(pet) ~= "string" or pet == "" or pet == UnitName("player") then pet = nil end
+            local key = tostring(id) .. ":" .. (pet or "")
+            local e = byKey[key]
+            if e then
+                e.amt = e.amt + amt
+            else
+                e = { id = id, amt = amt, pet = pet }
+                byKey[key] = e
+                table.insert(out, e)
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.amt > b.amt end)
+    while #out > SPELLS_KEPT do table.remove(out) end
+    Diag("spells", string.format("%d spells from %s (%d listed, %d hidden)", #out, from, #spells, hidden))
+    return #out > 0 and out or nil
+end
+
 ------------------------------------------------------------------------
 -- Race frame: ghost bar (your best) above your live bar
 ------------------------------------------------------------------------
@@ -640,7 +706,7 @@ local function SaveRun(f, dps, total, duration)
     local g = db.ghosts[key]
     local run = { dps = dps, total = total, duration = duration, date = date("%Y-%m-%d"), ts = time(),
         label = f.label, cds = f.cds, instance = f.instance, instanceType = f.instanceType,
-        npcID = f.npcID }
+        npcID = f.npcID, spells = f.spells }
     db.history[key] = db.history[key] or {}
     table.insert(db.history[key], 1, run)
     while #db.history[key] > HISTORY do table.remove(db.history[key]) end
@@ -682,6 +748,7 @@ local function FinishFight(f)
         return
     end
 
+    f.spells = ReadSpells() -- the spell breakdown, shown when you click the card
     local newBest, old = SaveRun(f, dps, total, dur)
     local cdLine = old and CompareCooldowns(f.cds, old.cds)
     if not old then
@@ -726,6 +793,8 @@ local function Probe()
                 p.myTotal = "player not found"
             end
         end
+        local spells = ReadSpells()
+        p.spells = spells and #spells or "none"
         if DM.GetAvailableCombatSessions then
             local ok, list = pcall(DM.GetAvailableCombatSessions)
             p.sessionsListed = ok and type(list) == "table" and #list or ("error: " .. tostring(list))
@@ -1160,6 +1229,148 @@ local function Stat(parent, label)
     return s
 end
 
+------------------------------------------------------------------------
+-- Spell breakdown: click a ghost's card to see its damage by spell, like
+-- a damage meter. Opens beside the settings window.
+------------------------------------------------------------------------
+
+local SPELL_ROW_H = 22
+local SPELL_TOP = 84 -- where the first spell row starts
+local CARD_BORDER = { 0.8, 0.65, 0.3 }
+local details
+
+local function IsMelee(id) return id == 0 or id == 6603 end
+
+local function SpellLabel(s)
+    local name = IsMelee(s.id) and "Melee" or SpellNameOf(s.id)
+    if s.pet then name = name .. " |cff999999(" .. s.pet .. ")|r" end
+    return name
+end
+
+local function BuildDetails(parent)
+    local d = CreateFrame("Frame", "DpsGhostDetails", parent, "BackdropTemplate")
+    d:SetSize(360, 140)
+    d:SetPoint("TOPLEFT", parent, "TOPRIGHT", 4, 0)
+    d:EnableMouse(true)
+    d:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    d:SetBackdropColor(0.06, 0.05, 0.08, 0.96)
+    d:SetBackdropBorderColor(CARD_BORDER[1], CARD_BORDER[2], CARD_BORDER[3], 0.95)
+
+    local close = CreateFrame("Button", nil, d, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", d, "TOPRIGHT", -2, -2)
+
+    d.title = Heading(d, "", 18)
+    d.title:SetPoint("TOPLEFT", d, "TOPLEFT", 14, -12)
+    d.title:SetPoint("RIGHT", close, "LEFT", -4, 0)
+    d.title:SetJustifyH("LEFT")
+    d.title:SetWordWrap(false)
+    d.sub = d:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    d.sub:SetPoint("TOPLEFT", d.title, "BOTTOMLEFT", 0, -4)
+
+    local line = d:CreateTexture(nil, "ARTWORK")
+    line:SetPoint("TOPLEFT", d, "TOPLEFT", 12, -56)
+    line:SetPoint("TOPRIGHT", d, "TOPRIGHT", -12, -56)
+    line:SetHeight(1)
+    line:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.35)
+    local head = Heading(d, "Damage by spell", 14)
+    head:SetPoint("TOPLEFT", d, "TOPLEFT", 14, -62)
+
+    d.empty = d:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    d.empty:SetPoint("TOPLEFT", d, "TOPLEFT", 14, -SPELL_TOP - 4)
+    d.empty:SetPoint("RIGHT", d, "RIGHT", -14, 0)
+    d.empty:SetJustifyH("LEFT")
+    d.empty:SetText("No spell breakdown saved for this kill.\n" ..
+        "Kills from before version 0.13 don't have one: kill this boss again to record it.")
+
+    d.rows = {}
+    for i = 1, SPELLS_KEPT do
+        local r = CreateFrame("Frame", nil, d)
+        r:SetHeight(SPELL_ROW_H - 2)
+        r:SetPoint("TOPLEFT", d, "TOPLEFT", 12, -SPELL_TOP - (i - 1) * SPELL_ROW_H)
+        r:SetPoint("RIGHT", d, "RIGHT", -12, 0)
+        r.icon = r:CreateTexture(nil, "ARTWORK")
+        r.icon:SetSize(SPELL_ROW_H - 2, SPELL_ROW_H - 2)
+        r.icon:SetPoint("LEFT", r, "LEFT", 0, 0)
+        r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        r.bar = CreateFrame("StatusBar", nil, r)
+        r.bar:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 3, 0)
+        r.bar:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", 0, 0)
+        r.bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+        r.bar.bg = r.bar:CreateTexture(nil, "BACKGROUND")
+        r.bar.bg:SetAllPoints(r.bar)
+        r.bar.bg:SetColorTexture(1, 1, 1, 0.06)
+        r.name = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.name:SetPoint("LEFT", r.bar, "LEFT", 4, 0)
+        r.amount = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.amount:SetPoint("RIGHT", r.bar, "RIGHT", -4, 0)
+        r.name:SetPoint("RIGHT", r.amount, "LEFT", -6, 0)
+        r.name:SetJustifyH("LEFT")
+        r.name:SetWordWrap(false)
+        r:EnableMouse(true)
+        r:SetScript("OnEnter", function(self)
+            local s = self.spell
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(SpellLabel(s))
+            GameTooltip:AddLine(string.format("%s damage (%.1f%% of your total)", Short(s.amt),
+                self.total > 0 and s.amt / self.total * 100 or 0), 1, 1, 1)
+            if self.dur and self.dur > 0 then
+                GameTooltip:AddLine(Short(s.amt / self.dur) .. " DPS over the fight", 1, 1, 1)
+            end
+            GameTooltip:Show()
+        end)
+        r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        r:Hide()
+        d.rows[i] = r
+    end
+    d:Hide()
+    parent:HookScript("OnHide", function() d:Hide() end)
+    return d
+end
+
+-- Open (or close, if it already shows this ghost) the breakdown for a ghost
+local function ShowDetails(parent, g)
+    details = details or BuildDetails(parent)
+    local d = details
+    if d:IsShown() and d.g == g then d:Hide() return end
+    d.g = g
+    d.title:SetText(g.label or "?")
+    d.sub:SetText(string.format("|cffffd100%s DPS|r  |cff888888-  %s damage  -  kill time %s  -  %s|r",
+        Short(g.dps or 0), Short(g.total or 0), Clock(g.duration or 0), g.date or "?"))
+
+    local spells = g.spells or {}
+    local top = spells[1] and spells[1].amt or 1
+    local sum = 0
+    for _, s in ipairs(spells) do sum = sum + s.amt end
+    local total = (g.total and g.total > 0) and g.total or sum
+    for i, r in ipairs(d.rows) do
+        local s = spells[i]
+        if s then
+            r.spell, r.total, r.dur = s, total, g.duration
+            r.icon:SetTexture(s.id == 0 and "Interface\\Icons\\INV_Sword_04" or SpellIconOf(s.id))
+            r.bar:SetMinMaxValues(0, top)
+            r.bar:SetValue(s.amt)
+            if s.pet then
+                r.bar:SetStatusBarColor(0.45, 0.8, 0.45, 0.75) -- pet / guardian damage
+            else
+                r.bar:SetStatusBarColor(0.75, 0.6, 1, 0.75)
+            end
+            r.name:SetText(SpellLabel(s))
+            r.amount:SetText(string.format("%s  |cffffd100%.1f%%|r", Short(s.amt),
+                total > 0 and s.amt / total * 100 or 0))
+            r:Show()
+        else
+            r:Hide()
+        end
+    end
+    d.empty:SetShown(#spells == 0)
+    d:SetHeight(SPELL_TOP + math.max(#spells, 2) * SPELL_ROW_H + 12)
+    d:Show()
+end
+
 local function BuildConfig()
     -- WoW's portrait window (round icon in the corner); plain window as fallback
     local ok, f = pcall(CreateFrame, "Frame", "DpsGhostConfig", UIParent, "PortraitFrameTemplate")
@@ -1396,7 +1607,35 @@ local function BuildConfig()
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
         })
         r:SetBackdropColor(0.07, 0.06, 0.1, 0.9)
-        r:SetBackdropBorderColor(0.8, 0.65, 0.3, 0.9)
+        r:SetBackdropBorderColor(CARD_BORDER[1], CARD_BORDER[2], CARD_BORDER[3], 0.9)
+
+        -- Click the card for its damage by spell; the border lights up on
+        -- hover and while its breakdown is open
+        r:EnableMouse(true)
+        r.Highlight = function(self, on)
+            if on or (details and details:IsShown() and details.g == self.g) then
+                self:SetBackdropBorderColor(BTN_BORDER_HOVER[1], BTN_BORDER_HOVER[2], BTN_BORDER_HOVER[3], 1)
+                self:SetBackdropColor(0.11, 0.09, 0.14, 0.95)
+            else
+                self:SetBackdropBorderColor(CARD_BORDER[1], CARD_BORDER[2], CARD_BORDER[3], 0.9)
+                self:SetBackdropColor(0.07, 0.06, 0.1, 0.9)
+            end
+        end
+        r:SetScript("OnEnter", function(self)
+            self:Highlight(true)
+            GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+            GameTooltip:SetText("Click for damage by spell")
+            GameTooltip:Show()
+        end)
+        r:SetScript("OnLeave", function(self)
+            self:Highlight(false)
+            GameTooltip:Hide()
+        end)
+        r:SetScript("OnMouseUp", function(self, button)
+            if button ~= "LeftButton" or not self.g then return end
+            ShowDetails(f, self.g)
+            for _, row in ipairs(rowsUI) do row:Highlight(row == self) end
+        end)
 
         -- Badge: dungeon or raid icon in a gold frame, with the DPS rank
         r.badgeFrame = r:CreateTexture(nil, "BORDER")
@@ -1467,6 +1706,12 @@ local function BuildConfig()
         y = y - ROW_H
     end
 
+    -- The breakdown panel; closing it un-highlights the cards
+    details = details or BuildDetails(f)
+    details:HookScript("OnHide", function()
+        for _, row in ipairs(rowsUI) do row:Highlight(false) end
+    end)
+
     local empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisable")
     empty:SetPoint("TOPLEFT", rowsUI[1], "TOPLEFT", 6, -8)
     empty:SetText("None yet - kill a dungeon or raid boss to set one.")
@@ -1500,6 +1745,12 @@ local function BuildConfig()
 
     local ghostList = { Refresh = function()
         local list = SortedGhosts()
+        -- Close the breakdown if its ghost was deleted or replaced
+        if details:IsShown() then
+            local still = false
+            for _, g in pairs(db.ghosts) do if g == details.g then still = true end end
+            if not still then details:Hide() end
+        end
         local pages = math.max(1, math.ceil(#list / GHOST_ROWS))
         page = math.max(1, math.min(page, pages))
         pageText:SetText(pages > 1 and string.format("page %d / %d", page, pages) or "")
@@ -1531,6 +1782,8 @@ local function BuildConfig()
                 r:Hide()
             else
                 local g = e.g
+                r.g = g
+                r:Highlight(false)
                 r.name:SetText(g.label or e.key)
                 if not g.npcID then
                     g.npcID = NpcIdFromJournal(g.label, g.instance) -- remembered from now on
@@ -1578,6 +1831,10 @@ local function BuildConfig()
                 if not w or w <= 0 then w = ROW_W - LEFT - 26 end
                 local dur = math.max(g.duration or 1, 1)
                 local n = 0
+                -- Time labels need ~30px: skip one that would overlap the
+                -- previous label or the 0:00 / end labels (hover still shows it)
+                local LABEL_GAP = 30
+                local lastLabel = 0 -- the 0:00 label
                 for _, cd in ipairs(g.cds or {}) do
                     n = n + 1
                     local ic = CooldownIcon(r, n)
@@ -1586,9 +1843,13 @@ local function BuildConfig()
                     local fr, fg, fb = CdFrameColor(cd)
                     if fr then ic.border:SetColorTexture(fr, fg, fb, 0.9) end
                     ic.border:SetShown(fr ~= nil)
+                    local x = math.min(cd.t / dur, 1) * w
+                    local fits = x - lastLabel >= LABEL_GAP and w - x >= LABEL_GAP
                     ic.time:SetText(Clock(cd.t))
+                    ic.time:SetShown(fits)
+                    if fits then lastLabel = x end
                     ic:ClearAllPoints()
-                    ic:SetPoint("CENTER", r.tl, "LEFT", math.min(cd.t / dur, 1) * w, 0)
+                    ic:SetPoint("CENTER", r.tl, "LEFT", x, 0)
                     ic:Show()
                 end
                 for k = n + 1, #r.icons do r.icons[k]:Hide() end
