@@ -1,0 +1,8 @@
+package-as: DpsGhost
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - .github

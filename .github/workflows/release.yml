@@ -1,0 +1,40 @@
+# Builds the addon zip and uploads it to CurseForge and GitHub Releases
+# whenever a version tag is pushed. A tag containing "beta" (like
+# v0.3.0-beta) is published as a beta; "alpha" as an alpha; others as releases.
+#
+# Needs the repository secret CF_API_KEY (a CurseForge API token) and
+# "## X-Curse-Project-ID: <id>" in DpsGhost.toc.
+
+name: Package and release
+
+on:
+  push:
+    tags:
+      - "v*"
+  # Manual run from the Actions tab: builds the zip but uploads nothing
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Stop before publishing if any Lua file has a syntax error (WoW uses Lua 5.1)
+      - name: Check Lua syntax
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+          luac5.1 -p *.lua
+
+      - uses: BigWigsMods/packager@v2
+        with:
+          args: ${{ github.event_name == 'workflow_dispatch' && '-d' || '' }}

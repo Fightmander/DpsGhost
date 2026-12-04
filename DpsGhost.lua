@@ -1,0 +1,738 @@
+-- DPS Ghost (WoW Forever)
+-- Race your own best damage on each boss, like a ghost car in a racing game.
+--
+-- How it works with WoW Forever's addon rules:
+--  * During combat your damage is a "secret value": the addon may pass it to
+--    a status bar (the game draws it) but may not read or compare it.
+--  * The ghost bar is your saved best, so the addon can move it freely.
+--  * After combat the numbers are readable again, so the verdict (and saving
+--    a new best) happens then.
+
+local ADDON_NAME = "DpsGhost"
+local MIN_FIGHT = 5   -- seconds; shorter kills are not recorded
+local HISTORY = 10    -- runs kept per boss
+
+local IsSecret = issecretvalue or function() return false end
+local DM = C_DamageMeter
+local SESSION_CURRENT = (Enum and Enum.DamageMeterSessionType and Enum.DamageMeterSessionType.Current) or 1
+local TYPE_DAMAGE = (Enum and Enum.DamageMeterType and Enum.DamageMeterType.DamageDone) or 0
+
+local DEFAULTS = {
+    enabled = true,
+    sound = true,
+    results = true,   -- show the results panel after a fight
+}
+
+local ICON = "Interface\\Icons\\Ability_Rogue_Sprint"
+
+local db, diag
+
+------------------------------------------------------------------------
+-- Helpers
+------------------------------------------------------------------------
+
+local function Print(msg)
+    DEFAULT_CHAT_FRAME:AddMessage("|cffb48cffDPS Ghost:|r " .. msg)
+end
+
+local function Diag(key, value)
+    if diag then diag[key] = value end
+end
+
+local function DiagError(msg)
+    if not diag then return end
+    diag.errors = diag.errors or {}
+    if #diag.errors < 10 then table.insert(diag.errors, date("%H:%M:%S") .. " " .. tostring(msg)) end
+end
+
+local function Short(n)
+    if n >= 1e6 then return string.format("%.2fM", n / 1e6) end
+    if n >= 1e4 then return string.format("%.1fk", n / 1e3) end
+    return string.format("%d", n)
+end
+
+local function Clock(sec)
+    sec = math.floor(sec + 0.5)
+    return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
+end
+
+local function SpecID()
+    if GetSpecialization then
+        local ok, s = pcall(GetSpecialization)
+        if ok and s and not IsSecret(s) then return s end
+    end
+    return 0
+end
+
+------------------------------------------------------------------------
+-- Damage meter access
+------------------------------------------------------------------------
+
+local function GetSession(sessionType)
+    if not (DM and DM.GetCombatSessionFromType) then return nil end
+    local ok, s = pcall(DM.GetCombatSessionFromType, sessionType, TYPE_DAMAGE)
+    if ok then return s end
+    DiagError("GetCombatSessionFromType: " .. tostring(s))
+end
+
+-- Your own entry in a session. isLocalPlayer is never hidden.
+local function MySource(session)
+    if type(session) ~= "table" or type(session.combatSources) ~= "table" then return nil end
+    for _, src in ipairs(session.combatSources) do
+        if src.isLocalPlayer then return src end
+    end
+end
+
+-- After combat: your total damage and the fight length, if readable
+local function ReadFinishedFight()
+    local session = GetSession(SESSION_CURRENT)
+    local src = MySource(session)
+    local total = src and src.totalAmount
+    local dur = session and session.durationSeconds
+    if total ~= nil and not IsSecret(total) and total > 0 then
+        if dur ~= nil and IsSecret(dur) then dur = nil end
+        return total, dur, "current"
+    end
+    -- Fallback: the newest finished session in the list
+    if DM and DM.GetAvailableCombatSessions and DM.GetCombatSessionFromID then
+        local ok, list = pcall(DM.GetAvailableCombatSessions)
+        if ok and type(list) == "table" and #list > 0 then
+            local last = list[#list]
+            local ok2, s2 = pcall(DM.GetCombatSessionFromID, last.sessionID, TYPE_DAMAGE)
+            if ok2 then
+                local src2 = MySource(s2)
+                local t2 = src2 and src2.totalAmount
+                local d2 = s2 and s2.durationSeconds
+                if t2 ~= nil and not IsSecret(t2) and t2 > 0 then
+                    if d2 ~= nil and IsSecret(d2) then d2 = nil end
+                    return t2, d2, "list"
+                end
+            end
+        end
+    end
+    return nil
+end
+
+------------------------------------------------------------------------
+-- Race frame: ghost bar (your best) above your live bar
+------------------------------------------------------------------------
+
+local race = CreateFrame("Frame", "DpsGhostRaceFrame", UIParent, "BackdropTemplate")
+race:SetSize(300, 74)
+race:SetPoint("CENTER", UIParent, "CENTER", 0, -180)
+race:SetMovable(true)
+race:SetClampedToScreen(true)
+race:RegisterForDrag("LeftButton")
+race:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+race:SetBackdropColor(0, 0, 0, 0.55)
+race:SetBackdropBorderColor(0.7, 0.55, 1, 0.6)
+race:Hide()
+
+race.title = race:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+race.title:SetPoint("TOPLEFT", 8, -6)
+race.timer = race:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+race.timer:SetPoint("TOPRIGHT", -8, -6)
+
+local function MakeBar(y, r, g, b, a)
+    local bar = CreateFrame("StatusBar", nil, race)
+    bar:SetPoint("TOPLEFT", race, "TOPLEFT", 8, y)
+    bar:SetPoint("TOPRIGHT", race, "TOPRIGHT", -8, y)
+    bar:SetHeight(18)
+    bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetStatusBarColor(r, g, b, a)
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(0)
+    bar.bg = bar:CreateTexture(nil, "BACKGROUND")
+    bar.bg:SetAllPoints(bar)
+    bar.bg:SetColorTexture(1, 1, 1, 0.08)
+    bar.text = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.text:SetPoint("LEFT", bar, "LEFT", 4, 0)
+    bar.value = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.value:SetPoint("RIGHT", bar, "RIGHT", -4, 0)
+    return bar
+end
+
+race.ghost = MakeBar(-22, 0.75, 0.6, 1, 0.45) -- see-through, like a racing ghost
+race.live = MakeBar(-44, 1, 0.75, 0.2, 0.95)
+race.ghost.text:SetText("Ghost")
+race.live.text:SetText("You")
+
+race:SetScript("OnDragStart", function(self) self:StartMoving() end)
+race:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    local p, _, rp, x, y = self:GetPoint()
+    db.pos = { p = p, rp = rp, x = x, y = y }
+end)
+
+------------------------------------------------------------------------
+-- Results frame: shown after combat, when numbers are readable
+------------------------------------------------------------------------
+
+local results = CreateFrame("Frame", "DpsGhostResultsFrame", UIParent, "BackdropTemplate")
+results:SetSize(320, 96)
+results:SetPoint("TOP", race, "BOTTOM", 0, -8)
+results:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+results:SetBackdropColor(0, 0, 0, 0.75)
+results:SetBackdropBorderColor(0.7, 0.55, 1, 0.8)
+results:EnableMouse(true)
+results:Hide()
+
+results.headline = results:CreateFontString(nil, "OVERLAY")
+results.headline:SetFont("Fonts\\FRIZQT__.TTF", 18, "OUTLINE")
+results.headline:SetPoint("TOP", 0, -10)
+results.line1 = results:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+results.line1:SetPoint("TOP", results.headline, "BOTTOM", 0, -8)
+results.line2 = results:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+results.line2:SetPoint("TOP", results.line1, "BOTTOM", 0, -6)
+
+local close = CreateFrame("Button", nil, results, "UIPanelCloseButton")
+close:SetPoint("TOPRIGHT", 2, 2)
+
+local function ShowResults(headline, color, line1, line2)
+    if not db.results then
+        Print(headline .. (line1 and (" - " .. line1) or ""))
+        return
+    end
+    results.headline:SetText(headline)
+    results.headline:SetTextColor(color[1], color[2], color[3])
+    results.line1:SetText(line1 or "")
+    results.line2:SetText(line2 or "")
+    results:Show()
+    results.hideAt = GetTime() + 20
+end
+
+results:SetScript("OnUpdate", function(self)
+    if self.hideAt and GetTime() > self.hideAt then self:Hide() end
+end)
+
+------------------------------------------------------------------------
+-- Fights
+------------------------------------------------------------------------
+
+local fight       -- the fight in progress
+local testRace    -- fake race for /ghost test
+
+local function Ghost(key)
+    return key and db.ghosts[key]
+end
+
+-- Races are boss encounters only: the game's ENCOUNTER_START / ENCOUNTER_END
+-- events say exactly which boss it is and whether it was a kill.
+-- One ghost per boss, difficulty and spec.
+local function BossStart(encounterID, name, difficultyID)
+    if not db.enabled then return end
+    fight = {
+        start = GetTime(),
+        key = string.format("boss:%d:%d:%d", encounterID, difficultyID or 0, SpecID()),
+        label = name or ("Boss " .. encounterID),
+    }
+    race.title:SetText(fight.label)
+    race:Show()
+end
+
+-- Your damage: handed straight to a bar. The game draws it; the addon never
+-- reads it, which is what the rules allow in combat. Also records whether
+-- this works, for /ghost probe.
+local probeBar = CreateFrame("StatusBar", nil, UIParent)
+probeBar:Hide()
+
+local function FeedLive(bar, withText)
+    local src = MySource(GetSession(SESSION_CURRENT))
+    if not src then Diag("liveSourceFound", false) return end
+    Diag("liveSourceFound", true)
+    local ok, err = pcall(bar.SetValue, bar, src.totalAmount)
+    if not ok then DiagError("live SetValue: " .. tostring(err)) end
+    Diag("liveValueHidden", IsSecret(src.totalAmount))
+    Diag("liveBarWorks", ok)
+    if withText then
+        local okT = pcall(race.live.value.SetText, race.live.value,
+            IsSecret(src.amountPerSecond) and src.amountPerSecond or Short(src.amountPerSecond))
+        Diag("liveTextWorks", okT)
+        if not okT then race.live.value:SetText("") end
+    end
+end
+
+-- Called every 0.1s during a fight
+local function UpdateRace()
+    local f = testRace or fight
+    if not f then return end
+    local elapsed = GetTime() - f.start
+    race.timer:SetText(Clock(elapsed))
+
+    local g = testRace and testRace.ghost or Ghost(f.key)
+    if not g then
+        race.ghost.value:SetText("no ghost yet")
+        race.ghost:SetValue(0)
+        race.live.value:SetText("set one this fight")
+        race.live:SetValue(0)
+        if not testRace then FeedLive(probeBar, false) end
+        return
+    end
+
+    -- Same scale for both bars: the ghost sits at 80%, so you can pass it
+    local ghostSoFar = g.dps * math.min(elapsed, g.duration)
+    local scale = math.max(ghostSoFar * 1.25, 1)
+    race.ghost:SetMinMaxValues(0, scale)
+    race.live:SetMinMaxValues(0, scale)
+    race.ghost:SetValue(ghostSoFar)
+    race.ghost.value:SetText(Short(g.dps) .. " DPS")
+
+    if testRace then
+        local mine = testRace.myDps * elapsed
+        race.live:SetValue(mine)
+        race.live.value:SetText(Short(testRace.myDps) .. " DPS")
+        if elapsed > testRace.length then testRace = nil race:Hide() end
+        return
+    end
+
+    FeedLive(race.live, true)
+end
+
+local function SaveRun(key, label, dps, total, duration)
+    local g = db.ghosts[key]
+    local run = { dps = dps, total = total, duration = duration, date = date("%Y-%m-%d"), label = label }
+    db.history[key] = db.history[key] or {}
+    table.insert(db.history[key], 1, run)
+    while #db.history[key] > HISTORY do table.remove(db.history[key]) end
+    if not g or dps > g.dps then
+        db.ghosts[key] = run
+        return true, g
+    end
+    return false, g
+end
+
+local function FinishFight(f)
+    -- Damage stays hidden until you leave combat, so wait for that (max 15s)
+    if UnitAffectingCombat("player") and (f.waits or 0) < 30 then
+        f.waits = (f.waits or 0) + 1
+        C_Timer.After(0.5, function() FinishFight(f) end)
+        return
+    end
+
+    local total, _, from = ReadFinishedFight()
+    local dur = f.endTime - f.start -- the encounter's own length
+    Diag("lastFight", string.format("%s: %s, %s, total %s, %.0fs, read from %s",
+        date("%H:%M:%S"), f.label, f.success and "kill" or "wipe", tostring(total), dur, tostring(from)))
+
+    if not total then
+        ShowResults("No result", { 0.7, 0.7, 0.7 }, "The game didn't share your damage for this fight.",
+            "Type /ghost probe and tell the author.")
+        return
+    end
+    if dur < MIN_FIGHT then return end -- too short to count
+    local dps = total / dur
+
+    if not f.success then
+        ShowResults("Wipe - not counted", { 1, 0.4, 0.4 },
+            string.format("%s DPS over %s", Short(dps), Clock(dur)), "Only kills set ghosts.")
+        return
+    end
+
+    local newBest, old = SaveRun(f.key, f.label, dps, total, dur)
+    if not old then
+        ShowResults("Ghost set!", { 0.75, 0.6, 1 }, string.format("%s DPS on %s", Short(dps), f.label),
+            "Next time you'll race this run.")
+    elseif newBest then
+        ShowResults(string.format("Ghost beaten by %.1f%%!", (dps / old.dps - 1) * 100), { 0.3, 1, 0.4 },
+            string.format("New best: %s DPS (was %s)", Short(dps), Short(old.dps)), f.label)
+        if db.sound then PlaySound(SOUNDKIT and SOUNDKIT.UI_EPICLOOT_TOAST or 31578, "Master") end
+    else
+        ShowResults(string.format("Ghost wins by %.1f%%", (1 - dps / old.dps) * 100), { 1, 0.75, 0.3 },
+            string.format("You: %s DPS - Ghost: %s DPS", Short(dps), Short(old.dps)), f.label)
+    end
+end
+
+------------------------------------------------------------------------
+-- Probe: records what the damage meter API returns on this client
+------------------------------------------------------------------------
+
+local function Probe()
+    local p = { time = date("%H:%M:%S"), inCombat = UnitAffectingCombat("player") }
+    p.hasDamageMeter = DM ~= nil
+    if DM then
+        p.functions = {}
+        for k, v in pairs(DM) do if type(v) == "function" then table.insert(p.functions, k) end end
+        table.sort(p.functions)
+        if DM.IsDamageMeterAvailable then
+            local ok, a = pcall(DM.IsDamageMeterAvailable)
+            p.available = ok and tostring(a) or ("error: " .. tostring(a))
+        end
+        local session = GetSession(SESSION_CURRENT)
+        p.sessionType = type(session)
+        if type(session) == "table" then
+            p.sources = type(session.combatSources) == "table" and #session.combatSources or "none"
+            p.duration = IsSecret(session.durationSeconds) and "hidden" or tostring(session.durationSeconds)
+            local src = MySource(session)
+            if src then
+                p.myTotal = IsSecret(src.totalAmount) and "hidden" or tostring(src.totalAmount)
+                p.myDps = IsSecret(src.amountPerSecond) and "hidden" or tostring(src.amountPerSecond)
+            else
+                p.myTotal = "player not found"
+            end
+        end
+        if DM.GetAvailableCombatSessions then
+            local ok, list = pcall(DM.GetAvailableCombatSessions)
+            p.sessionsListed = ok and type(list) == "table" and #list or ("error: " .. tostring(list))
+        end
+    end
+    p.enums = (Enum and Enum.DamageMeterSessionType and Enum.DamageMeterType) and "present" or "missing"
+    diag.probe = p
+    Print(string.format("damage meter API %s, my damage %s, %s session(s). Saved for the author; /reload to write it to disk.",
+        p.hasDamageMeter and "found" or "MISSING", tostring(p.myTotal or "-"), tostring(p.sessionsListed or "?")))
+end
+
+------------------------------------------------------------------------
+-- Events
+------------------------------------------------------------------------
+
+local ev = CreateFrame("Frame")
+ev:RegisterEvent("ADDON_LOADED")
+ev:RegisterEvent("ENCOUNTER_START")
+ev:RegisterEvent("ENCOUNTER_END")
+
+ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
+    if event == "ADDON_LOADED" then
+        if a1 ~= ADDON_NAME then return end
+        DpsGhostDB = DpsGhostDB or {}
+        db = DpsGhostDB
+        for k, v in pairs(DEFAULTS) do if db[k] == nil then db[k] = v end end
+        db.ghosts = db.ghosts or {}
+        db.history = db.history or {}
+        db.minimap = db.minimap or {}
+        if db.minimap.angle == nil then db.minimap.angle = 200 end
+        -- 0.1 could also record non-boss fights: records are bosses only now
+        for key in pairs(db.ghosts) do if not key:find("^boss:") then db.ghosts[key] = nil end end
+        for key in pairs(db.history) do if not key:find("^boss:") then db.history[key] = nil end end
+        db.practice = nil
+        local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+        db.diag = { version = meta and meta(ADDON_NAME, "Version") or "?", started = date("%Y-%m-%d %H:%M:%S"),
+            hasDamageMeter = DM ~= nil }
+        diag = db.diag
+        if db.pos then
+            race:ClearAllPoints()
+            race:SetPoint(db.pos.p, UIParent, db.pos.rp, db.pos.x, db.pos.y)
+        end
+    elseif event == "ENCOUNTER_START" then
+        BossStart(a1, a2, a3)
+    elseif event == "ENCOUNTER_END" then
+        if fight then
+            local f = fight
+            fight = nil
+            race:Hide()
+            f.success = (a5 == 1)
+            f.endTime = GetTime()
+            C_Timer.After(1, function() FinishFight(f) end) -- let the meter settle
+        end
+    end
+end)
+
+local acc = 0
+ev:SetScript("OnUpdate", function(self, elapsed)
+    acc = acc + elapsed
+    if acc < 0.1 then return end
+    acc = 0
+    if not (fight or testRace) then return end
+    local ok, err = pcall(UpdateRace)
+    if not ok then DiagError(err) end
+end)
+
+------------------------------------------------------------------------
+-- Actions shared by the settings window, minimap button and commands
+------------------------------------------------------------------------
+
+local unlocked = false
+local config, RefreshConfig -- settings window, built on first open
+
+local function StartTest()
+    testRace = { start = GetTime(), length = 12, myDps = 1050, ghost = { dps = 1000, duration = 12 } }
+    race.title:SetText("Test race")
+    race:Show()
+end
+
+local function SetUnlocked(v)
+    unlocked = v
+    race:EnableMouse(v)
+    if v then
+        race.title:SetText("Drag me - lock when done")
+        race:Show()
+    elseif not (fight or testRace) then
+        race:Hide()
+    end
+    if config and config:IsShown() then RefreshConfig() end
+end
+
+local deleteArmedUntil = 0
+local function DeleteAllGhosts()
+    wipe(db.ghosts)
+    wipe(db.history)
+    Print("all ghosts deleted")
+end
+
+------------------------------------------------------------------------
+-- Minimap button (left-click settings, right-click test race, drag to move)
+------------------------------------------------------------------------
+
+local ToggleConfig -- defined below
+
+local mm = CreateFrame("Button", "DpsGhostMinimapButton", Minimap)
+mm:SetSize(31, 31)
+mm:SetFrameStrata("MEDIUM")
+mm:SetFrameLevel(8)
+mm:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+mm:RegisterForDrag("LeftButton")
+mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+local mmBg = mm:CreateTexture(nil, "BACKGROUND")
+mmBg:SetSize(20, 20)
+mmBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+mmBg:SetPoint("TOPLEFT", mm, "TOPLEFT", 7, -5)
+
+local mmIcon = mm:CreateTexture(nil, "ARTWORK")
+mmIcon:SetSize(17, 17)
+mmIcon:SetPoint("TOPLEFT", mm, "TOPLEFT", 7, -6)
+mmIcon:SetTexture(ICON)
+mmIcon:SetTexCoord(0.05, 0.95, 0.05, 0.95)
+
+local mmBorder = mm:CreateTexture(nil, "OVERLAY")
+mmBorder:SetSize(53, 53)
+mmBorder:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+mmBorder:SetPoint("TOPLEFT", mm, "TOPLEFT", 0, 0)
+mm:Hide()
+
+local function PositionMinimapButton()
+    local angle = math.rad(db.minimap.angle)
+    local radius = (Minimap:GetWidth() / 2) + 5
+    mm:ClearAllPoints()
+    mm:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+end
+
+local function UpdateMinimapButton()
+    if db.minimap.hide then mm:Hide() else mm:Show() PositionMinimapButton() end
+end
+
+mm:SetScript("OnDragStart", function(self)
+    GameTooltip:Hide()
+    self:SetScript("OnUpdate", function()
+        local mx, my = Minimap:GetCenter()
+        local px, py = GetCursorPosition()
+        local scale = Minimap:GetEffectiveScale()
+        db.minimap.angle = math.deg(math.atan2(py / scale - my, px / scale - mx))
+        PositionMinimapButton()
+    end)
+end)
+mm:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+mm:SetScript("OnClick", function(self, button)
+    if button == "RightButton" then StartTest() else ToggleConfig() end
+end)
+mm:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("DPS Ghost")
+    GameTooltip:AddLine("|cffffffffLeft-click:|r settings", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("|cffffffffRight-click:|r test race", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("|cffffffffDrag:|r move this button", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+mm:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+-- Show the button once settings are loaded and the minimap has its size
+mm:RegisterEvent("PLAYER_ENTERING_WORLD")
+mm:SetScript("OnEvent", function()
+    if db then UpdateMinimapButton() end
+end)
+
+------------------------------------------------------------------------
+-- Settings window (/ghost)
+------------------------------------------------------------------------
+
+local refreshers = {}
+local GHOST_LINES = 8
+
+function RefreshConfig() -- assigns the local declared above
+    for _, w in ipairs(refreshers) do w:Refresh() end
+end
+
+local function AddCheck(parent, x, y, label, get, set)
+    local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+    cb:SetSize(24, 24)
+    cb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    local t = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    t:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+    t:SetText(label)
+    cb:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
+    cb.Refresh = function(self) self:SetChecked(get()) end
+    table.insert(refreshers, cb)
+    return cb
+end
+
+local function AddButton(parent, width, text, onClick)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(width, 24)
+    b:SetText(text)
+    b:SetScript("OnClick", onClick)
+    return b
+end
+
+-- Best runs, newest first
+local function SortedGhosts()
+    local list = {}
+    for key, g in pairs(db.ghosts) do table.insert(list, { key = key, g = g }) end
+    table.sort(list, function(a, b) return (a.g.date or "") > (b.g.date or "") end)
+    return list
+end
+
+local function BuildConfig()
+    local f = CreateFrame("Frame", "DpsGhostConfig", UIParent, "BasicFrameTemplateWithInset")
+    f:SetPoint("CENTER")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:SetFrameStrata("DIALOG")
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", f, "TOP", 0, -6)
+    title:SetText("DPS Ghost")
+
+    local y = -34
+    AddCheck(f, 16, y, "Enabled", function() return db.enabled end, function(v) db.enabled = v end)
+    AddCheck(f, 190, y, "Sound on new best", function() return db.sound end, function(v) db.sound = v end)
+    y = y - 26
+    local info = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info:SetPoint("TOPLEFT", f, "TOPLEFT", 22, y - 5)
+    info:SetText("|cff888888Records dungeon and raid boss kills only.|r")
+    y = y - 26
+    AddCheck(f, 16, y, "Show results panel after fights",
+        function() return db.results end, function(v) db.results = v end)
+    y = y - 26
+    AddCheck(f, 16, y, "Show minimap button", function() return not db.minimap.hide end,
+        function(v) db.minimap.hide = not v; UpdateMinimapButton() end)
+    y = y - 36
+
+    local test = AddButton(f, 110, "Test race", function()
+        if unlocked then SetUnlocked(false) end
+        StartTest()
+    end)
+    test:SetPoint("TOPLEFT", f, "TOPLEFT", 16, y)
+    local move = AddButton(f, 120, "", function() SetUnlocked(not unlocked) end)
+    move:SetPoint("LEFT", test, "RIGHT", 8, 0)
+    move.Refresh = function(self) self:SetText(unlocked and "Lock bars" or "Move bars") end
+    table.insert(refreshers, move)
+    y = y - 38
+
+    local header = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    header:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
+    header:SetText("Your ghosts (best runs)")
+    y = y - 20
+
+    local lines = {}
+    for i = 1, GHOST_LINES do
+        local fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("TOPLEFT", f, "TOPLEFT", 22, y)
+        fs:SetWidth(310)
+        fs:SetJustifyH("LEFT")
+        lines[i] = fs
+        y = y - 16
+    end
+    local ghostList = { Refresh = function()
+        local list = SortedGhosts()
+        for i = 1, GHOST_LINES do
+            local e = list[i]
+            if e then
+                lines[i]:SetText(string.format("%s  |cffffd100%s DPS|r  |cff888888%s, %s|r",
+                    e.g.label or e.key, Short(e.g.dps), Clock(e.g.duration or 0), e.g.date or "?"))
+            elseif i == 1 then
+                lines[i]:SetText("|cff888888None yet - kill a dungeon or raid boss to set one.|r")
+            else
+                lines[i]:SetText("")
+            end
+        end
+        if #list > GHOST_LINES then
+            lines[GHOST_LINES]:SetText(string.format("|cff888888...and %d more (/ghost list)|r", #list - GHOST_LINES + 1))
+        end
+    end }
+    table.insert(refreshers, ghostList)
+    y = y - 10
+
+    local del = AddButton(f, 170, "", function()
+        if GetTime() < deleteArmedUntil then
+            deleteArmedUntil = 0
+            DeleteAllGhosts()
+        else
+            deleteArmedUntil = GetTime() + 5
+        end
+        RefreshConfig()
+    end)
+    del:SetPoint("TOPLEFT", f, "TOPLEFT", 16, y)
+    del.Refresh = function(self)
+        self:SetText(GetTime() < deleteArmedUntil and "Click again to delete" or "Delete all ghosts")
+    end
+    table.insert(refreshers, del)
+    -- Put the label back if the second click never comes
+    del:SetScript("OnUpdate", function(self)
+        if deleteArmedUntil > 0 and GetTime() >= deleteArmedUntil then
+            deleteArmedUntil = 0
+            self:Refresh()
+        end
+    end)
+    y = y - 30
+
+    f:SetSize(360, -y + 16)
+    f:SetScript("OnShow", RefreshConfig)
+    f:Hide()
+    return f
+end
+
+function ToggleConfig() -- assigns the local declared above the minimap button
+    config = config or BuildConfig()
+    if config:IsShown() then config:Hide() else config:Show() end
+end
+
+------------------------------------------------------------------------
+-- Slash commands
+------------------------------------------------------------------------
+
+SLASH_DPSGHOST1 = "/ghost"
+SLASH_DPSGHOST2 = "/dpsghost"
+SlashCmdList["DPSGHOST"] = function(msg)
+    if not db then return end
+    local cmd = strlower(strtrim(msg or ""))
+    if cmd == "" or cmd == "config" then
+        ToggleConfig()
+    elseif cmd == "test" then
+        StartTest()
+    elseif cmd == "unlock" then
+        SetUnlocked(true)
+    elseif cmd == "lock" then
+        SetUnlocked(false)
+    elseif cmd == "minimap" then
+        db.minimap.hide = not db.minimap.hide
+        UpdateMinimapButton()
+        Print("minimap button " .. (db.minimap.hide and "hidden" or "shown"))
+    elseif cmd == "sound" then
+        db.sound = not db.sound
+        Print("sound: " .. (db.sound and "on" or "off"))
+    elseif cmd == "list" then
+        local n = 0
+        for key, g in pairs(db.ghosts) do
+            n = n + 1
+            Print(string.format("%s: %s DPS over %s (%s)", g.label or key, Short(g.dps), Clock(g.duration), g.date or "?"))
+        end
+        if n == 0 then Print("no ghosts yet - kill a dungeon or raid boss to set one") end
+    elseif cmd == "probe" then
+        Probe()
+    elseif cmd == "reset" then
+        Print("type /ghost reset confirm to delete ALL your ghosts on this character")
+    elseif cmd == "reset confirm" then
+        DeleteAllGhosts()
+    else
+        Print("/ghost - open settings (or left-click the minimap button)")
+        Print("/ghost test - preview the race")
+        Print("/ghost list - your best runs")
+        Print("/ghost unlock | lock - move the race bars")
+        Print("/ghost sound - toggle the new-best sound")
+        Print("/ghost minimap - show or hide the minimap button")
+        Print("/ghost probe - check the damage meter API (for bug reports)")
+        Print("/ghost reset - delete all ghosts")
+    end
+end
