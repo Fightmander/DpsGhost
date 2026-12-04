@@ -330,12 +330,26 @@ end
 -- Races are boss encounters only: the game's ENCOUNTER_START / ENCOUNTER_END
 -- events say exactly which boss it is and whether it was a kill.
 -- One ghost per boss, difficulty and spec.
+-- Dungeon or raid, from the instance (or, for old runs, the difficulty)
+local function TypeFromDifficulty(difficultyID)
+    if difficultyID == 1 or difficultyID == 2 then return "party" end
+    if difficultyID and difficultyID > 2 then return "raid" end
+    return nil
+end
+
 local function BossStart(encounterID, name, difficultyID)
     if not db.enabled then return end
+    local instName, instType = GetInstanceInfo()
+    if IsSecret(instName) then instName = nil end
+    if IsSecret(instType) or (instType ~= "party" and instType ~= "raid") then
+        instType = TypeFromDifficulty(difficultyID)
+    end
     fight = {
         start = GetTime(),
         key = string.format("boss:%d:%d:%d", encounterID, difficultyID or 0, SpecID()),
         label = name or ("Boss " .. encounterID),
+        instance = instName,     -- e.g. "Stratholme"
+        instanceType = instType, -- "party" (dungeon) or "raid"
         cds = {}, -- cooldowns used: { t = seconds into the fight, id = spellID }
     }
     race.title:SetText(fight.label)
@@ -502,10 +516,11 @@ local function UpdateRace()
     FeedLive(race.live, true)
 end
 
-local function SaveRun(key, label, dps, total, duration, cds)
+local function SaveRun(f, dps, total, duration)
+    local key = f.key
     local g = db.ghosts[key]
-    local run = { dps = dps, total = total, duration = duration, date = date("%Y-%m-%d"), label = label,
-        cds = cds }
+    local run = { dps = dps, total = total, duration = duration, date = date("%Y-%m-%d"), ts = time(),
+        label = f.label, cds = f.cds, instance = f.instance, instanceType = f.instanceType }
     db.history[key] = db.history[key] or {}
     table.insert(db.history[key], 1, run)
     while #db.history[key] > HISTORY do table.remove(db.history[key]) end
@@ -513,6 +528,9 @@ local function SaveRun(key, label, dps, total, duration, cds)
         db.ghosts[key] = run
         return true, g
     end
+    -- The ghost stays, but fill in where it was if it predates that info
+    g.instance = g.instance or f.instance
+    g.instanceType = g.instanceType or f.instanceType
     return false, g
 end
 
@@ -543,7 +561,7 @@ local function FinishFight(f)
         return
     end
 
-    local newBest, old = SaveRun(f.key, f.label, dps, total, dur, f.cds)
+    local newBest, old = SaveRun(f, dps, total, dur)
     local cdLine = old and CompareCooldowns(f.cds, old.cds)
     if not old then
         ShowResults("Ghost set!", { 0.75, 0.6, 1 }, string.format("%s DPS on %s", Short(dps), f.label),
@@ -626,6 +644,16 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
         for key in pairs(db.ghosts) do if not key:find("^boss:") then db.ghosts[key] = nil end end
         for key in pairs(db.history) do if not key:find("^boss:") then db.history[key] = nil end end
         db.practice = nil
+        -- Ghosts from before 0.6 don't know dungeon or raid: work it out
+        -- from the difficulty saved in their key (boss:encounter:difficulty:spec)
+        for key, g in pairs(db.ghosts) do
+            if not g.instanceType then
+                local diff = tonumber(key:match("^boss:%d+:(%d+):"))
+                g.instanceType = TypeFromDifficulty(diff)
+            end
+        end
+        if db.listFilter == nil then db.listFilter = "all" end
+        if db.listSort == nil then db.listSort = "newest" end
         local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
         db.diag = { version = meta and meta(ADDON_NAME, "Version") or "?", started = date("%Y-%m-%d %H:%M:%S"),
             hasDamageMeter = DM ~= nil }
@@ -803,11 +831,66 @@ local function AddButton(parent, width, text, onClick)
 end
 
 -- Best runs, newest first
+local FILTERS = {
+    { value = "all",   text = "All" },
+    { value = "party", text = "Dungeons" },
+    { value = "raid",  text = "Raids" },
+}
+
+local SORTS = {
+    { value = "newest",   text = "Newest first" },
+    { value = "oldest",   text = "Oldest first" },
+    { value = "instance", text = "By instance" },
+    { value = "dps",      text = "Highest DPS" },
+}
+
+-- Older ghosts have only a date; newer ones also the exact time
+local function When(g)
+    return (g.date or "") .. string.format("%012d", g.ts or 0)
+end
+
 local function SortedGhosts()
     local list = {}
-    for key, g in pairs(db.ghosts) do table.insert(list, { key = key, g = g }) end
-    table.sort(list, function(a, b) return (a.g.date or "") > (b.g.date or "") end)
+    for key, g in pairs(db.ghosts) do
+        if db.listFilter == "all" or g.instanceType == db.listFilter then
+            table.insert(list, { key = key, g = g })
+        end
+    end
+    local s = db.listSort
+    table.sort(list, function(a, b)
+        if s == "oldest" then return When(a.g) < When(b.g) end
+        if s == "dps" then return (a.g.dps or 0) > (b.g.dps or 0) end
+        if s == "instance" then
+            -- Same instance together (A-Z, unknown last), then oldest kill first
+            local ia, ib = a.g.instance or "~", b.g.instance or "~"
+            if ia ~= ib then return ia < ib end
+            return When(a.g) < When(b.g)
+        end
+        return When(a.g) > When(b.g) -- newest
+    end)
     return list
+end
+
+-- A button that cycles through options (left-click next, right-click back)
+local function AddCycle(parent, width, getOptions, get, set)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(width, 22)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:SetScript("OnClick", function(self, button)
+        local opts, cur, idx = getOptions(), get(), 1
+        for i, o in ipairs(opts) do if o.value == cur then idx = i end end
+        idx = idx + (button == "RightButton" and -1 or 1)
+        if idx > #opts then idx = 1 elseif idx < 1 then idx = #opts end
+        set(opts[idx].value)
+        RefreshConfig()
+    end)
+    b.Refresh = function(self)
+        for _, o in ipairs(getOptions()) do
+            if o.value == get() then self:SetText(o.text) end
+        end
+    end
+    table.insert(refreshers, b)
+    return b
 end
 
 local function BuildConfig()
@@ -863,6 +946,24 @@ local function BuildConfig()
     local nextB = AddButton(f, 24, ">", function() page = page + 1 RefreshConfig() end)
     nextB:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, y + 4)
     y = y - 24
+
+    -- Show: All / Dungeons / Raids   Sort: Newest / Oldest / By instance / DPS
+    local showLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    showLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 5)
+    showLabel:SetText("Show:")
+    local showB = AddCycle(f, 110, function() return FILTERS end,
+        function() return db.listFilter end, function(v) db.listFilter = v page = 1 end)
+    showB:SetPoint("LEFT", showLabel, "RIGHT", 6, 0)
+    local sortLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sortLabel:SetPoint("LEFT", showB, "RIGHT", 18, 0)
+    sortLabel:SetText("Sort:")
+    local sortB = AddCycle(f, 130, function() return SORTS end,
+        function() return db.listSort end, function(v) db.listSort = v page = 1 end)
+    sortB:SetPoint("LEFT", sortLabel, "RIGHT", 6, 0)
+    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("LEFT", sortB, "RIGHT", 10, 0)
+    hint:SetText("right-click to go back")
+    y = y - 30
 
     -- One row per ghost: name and details, a DPS bar (scaled to your best
     -- ghost) and a cooldown timeline with each cooldown's icon and time.
@@ -956,6 +1057,13 @@ local function BuildConfig()
         prevB:SetShown(pages > 1 and page > 1)
         nextB:SetShown(pages > 1 and page < pages)
         empty:SetShown(#list == 0)
+        if db.listFilter == "party" then
+            empty:SetText("No dungeon ghosts yet.")
+        elseif db.listFilter == "raid" then
+            empty:SetText("No raid ghosts yet.")
+        else
+            empty:SetText("None yet - kill a dungeon or raid boss to set one.")
+        end
 
         local maxDps = 0
         for _, e in ipairs(list) do maxDps = math.max(maxDps, e.g.dps or 0) end
@@ -968,7 +1076,11 @@ local function BuildConfig()
             else
                 local g = e.g
                 r.name:SetText(g.label or e.key)
-                r.info:SetText(string.format("|cff888888kill time %s  -  %s|r", Clock(g.duration or 0), g.date or "?"))
+                local where = g.instance
+                    or (g.instanceType == "raid" and "Raid")
+                    or (g.instanceType == "party" and "Dungeon") or "?"
+                r.info:SetText(string.format("|cffb48cff%s|r  |cff888888-  kill time %s  -  %s|r",
+                    where, Clock(g.duration or 0), g.date or "?"))
                 r.bar:SetMinMaxValues(0, maxDps > 0 and maxDps or 1)
                 r.bar:SetValue(g.dps or 0)
                 r.bar.text:SetText(string.format("|cffffd100%s DPS|r  (%s damage)", Short(g.dps or 0), Short(g.total or 0)))

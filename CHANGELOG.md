@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6 (beta)
+- Show and sort your ghosts in the settings window: show All, Dungeons or
+  Raids, and sort by Newest, Oldest, By instance or Highest DPS.
+- Each kill now records its instance (e.g. "Stratholme"), whether it was a
+  dungeon or a raid, and the exact time, shown on each ghost row.
+- Ghosts from earlier versions are sorted into dungeon or raid from their
+  difficulty; their instance name fills in the next time you kill that boss.
+
 ## 0.5 (beta)
 - Trinkets on the timeline: using an equipped trinket is now recorded, with
   the trinket's own icon and name and a gold frame so items stand out from
