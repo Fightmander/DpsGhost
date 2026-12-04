@@ -973,8 +973,50 @@ local function AddCycle(parent, width, getOptions, get, set)
     return b
 end
 
+-- Look shared by the window's sections: WoW's fantasy heading font and a
+-- thin gold divider, like Blizzard's journal and guide windows.
+local HEADING_FONT = "Fonts\\MORPHEUS.TTF"
+local GOLD = { 1, 0.82, 0.2 }
+
+local function Heading(parent, text, size)
+    local fs = parent:CreateFontString(nil, "OVERLAY")
+    fs:SetFont(HEADING_FONT, size or 18, "")
+    fs:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+    fs:SetShadowOffset(1, -1)
+    fs:SetText(text)
+    return fs
+end
+
+local function Divider(parent, y)
+    local line = parent:CreateTexture(nil, "ARTWORK")
+    line:SetPoint("TOPLEFT", parent, "TOPLEFT", 16, y)
+    line:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -16, y)
+    line:SetHeight(1)
+    line:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.35)
+    return line
+end
+
+-- A small "LABEL  value" stat, like the Hunter's Field Guide header
+local function Stat(parent, label)
+    local s = CreateFrame("Frame", nil, parent)
+    s:SetSize(100, 34)
+    s.label = s:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    s.label:SetPoint("TOPLEFT", s, "TOPLEFT", 0, 0)
+    s.label:SetText(label)
+    s.value = s:CreateFontString(nil, "OVERLAY")
+    s.value:SetFont(HEADING_FONT, 17, "")
+    s.value:SetTextColor(1, 1, 1)
+    s.value:SetPoint("TOPLEFT", s.label, "BOTTOMLEFT", 0, -2)
+    return s
+end
+
 local function BuildConfig()
-    local f = CreateFrame("Frame", "DpsGhostConfig", UIParent, "BasicFrameTemplateWithInset")
+    -- WoW's portrait window (round icon in the corner); plain window as fallback
+    local ok, f = pcall(CreateFrame, "Frame", "DpsGhostConfig", UIParent, "PortraitFrameTemplate")
+    local hasPortraitFrame = ok and f
+    if not hasPortraitFrame then
+        f = CreateFrame("Frame", "DpsGhostConfig", UIParent, "BasicFrameTemplateWithInset")
+    end
     f:SetPoint("CENTER")
     f:SetMovable(true)
     f:EnableMouse(true)
@@ -982,25 +1024,95 @@ local function BuildConfig()
     f:SetScript("OnDragStart", f.StartMoving)
     f:SetScript("OnDragStop", f.StopMovingOrSizing)
     f:SetFrameStrata("DIALOG")
+    f:SetClampedToScreen(true)
 
-    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    title:SetPoint("TOP", f, "TOP", 0, -6)
-    title:SetText("DPS Ghost")
+    -- Title in the title bar
+    if f.SetTitle then
+        f:SetTitle("DPS Ghost")
+    else
+        local title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        if not f.TitleText then title:SetPoint("TOP", f, "TOP", 0, -6) end
+        title:SetText("DPS Ghost")
+    end
 
-    local y = -34
+    -- Round portrait with the addon's icon
+    local portrait = (f.PortraitContainer and f.PortraitContainer.portrait) or f.portrait
+    if not portrait then
+        local ring = f:CreateTexture(nil, "OVERLAY", nil, 2)
+        ring:SetSize(66, 66)
+        ring:SetPoint("TOPLEFT", f, "TOPLEFT", -14, 14)
+        ring:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+        ring:SetTexCoord(0, 0.6, 0, 0.6)
+        portrait = f:CreateTexture(nil, "OVERLAY", nil, 1)
+        portrait:SetSize(42, 42)
+        portrait:SetPoint("TOPLEFT", f, "TOPLEFT", -6, 6)
+    end
+    if SetPortraitToTexture then
+        pcall(SetPortraitToTexture, portrait, ICON)
+    else
+        portrait:SetTexture(ICON)
+    end
+
+    -- Background: a soft dark wash with a faint purple glow at the top
+    local wash = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+    wash:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -24)
+    wash:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 4)
+    wash:SetColorTexture(0.05, 0.04, 0.08, 0.55)
+    local glow = f:CreateTexture(nil, "BACKGROUND", nil, 2)
+    glow:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -24)
+    glow:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -24)
+    glow:SetHeight(120)
+    glow:SetColorTexture(1, 1, 1, 1)
+    if glow.SetGradient and CreateColor then
+        glow:SetGradient("VERTICAL", CreateColor(0.7, 0.55, 1, 0), CreateColor(0.7, 0.55, 1, 0.18))
+    else
+        glow:SetAlpha(0.06)
+    end
+
+    -- Header: big title next to the portrait, then your totals
+    local y = -32
+    local bigTitle = Heading(f, "Your Ghosts", 24)
+    bigTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 66, y)
+    local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sub:SetPoint("TOPLEFT", bigTitle, "BOTTOMLEFT", 0, -2)
+    sub:SetText("|cffaaaaaaRace your best kills.|r")
+
+    local statBosses = Stat(f, "BOSSES")
+    statBosses:SetPoint("TOPRIGHT", f, "TOPRIGHT", -230, y + 2)
+    local statBest = Stat(f, "BEST DPS")
+    statBest:SetPoint("LEFT", statBosses, "RIGHT", 0, 0)
+    local statKills = Stat(f, "KILLS")
+    statKills:SetPoint("LEFT", statBest, "RIGHT", 0, 0)
+    table.insert(refreshers, { Refresh = function()
+        local bosses, best, kills = 0, 0, 0
+        for key, g in pairs(db.ghosts) do
+            bosses = bosses + 1
+            best = math.max(best, g.dps or 0)
+            kills = kills + #(db.history[key] or {})
+        end
+        statBosses.value:SetText(bosses)
+        statBest.value:SetText(best > 0 and Short(best) or "-")
+        statKills.value:SetText(kills)
+    end })
+    y = y - 50
+    Divider(f, y)
+    y = y - 10
+
+    -- Settings section
+    local setHead = Heading(f, "Settings", 15)
+    setHead:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
+    y = y - 22
     AddCheck(f, 16, y, "Enabled", function() return db.enabled end, function(v) db.enabled = v end)
-    AddCheck(f, 300, y, "Sound on new best", function() return db.sound end, function(v) db.sound = v end)
-    y = y - 26
-    local info = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info:SetPoint("TOPLEFT", f, "TOPLEFT", 22, y - 5)
-    info:SetText("|cff888888Records dungeon and raid boss kills only.|r")
+    AddCheck(f, 200, y, "Sound on new best", function() return db.sound end, function(v) db.sound = v end)
+    AddCheck(f, 384, y, "Minimap button", function() return not db.minimap.hide end,
+        function(v) db.minimap.hide = not v; UpdateMinimapButton() end)
     y = y - 26
     AddCheck(f, 16, y, "Show results panel after fights",
         function() return db.results end, function(v) db.results = v end)
-    y = y - 26
-    AddCheck(f, 16, y, "Show minimap button", function() return not db.minimap.hide end,
-        function(v) db.minimap.hide = not v; UpdateMinimapButton() end)
-    y = y - 36
+    local info = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    info:SetPoint("TOPRIGHT", f, "TOPRIGHT", -20, y - 6)
+    info:SetText("Records dungeon and raid boss kills only.")
+    y = y - 32
 
     local test = AddButton(f, 110, "Test race", function()
         if unlocked then SetUnlocked(false) end
@@ -1011,11 +1123,12 @@ local function BuildConfig()
     move:SetPoint("LEFT", test, "RIGHT", 8, 0)
     move.Refresh = function(self) self:SetText(unlocked and "Lock bars" or "Move bars") end
     table.insert(refreshers, move)
-    y = y - 38
+    y = y - 34
+    Divider(f, y)
+    y = y - 10
 
-    local header = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local header = Heading(f, "Best Runs", 15)
     header:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
-    header:SetText("Your ghosts (best runs)")
 
     -- Paging, when there are more ghosts than rows
     local page = 1
@@ -1125,24 +1238,46 @@ local function BuildConfig()
 
     -- One row per ghost: name and details, a DPS bar (scaled to your best
     -- ghost) and a cooldown timeline with each cooldown's icon and time.
-    local ROW_H, ROW_W = 84, GHOST_ROW_WIDTH
+    local ROW_H, ROW_W = 96, GHOST_ROW_WIDTH
+    local LEFT = 62 -- room for the badge on the left of each card
     local rowsUI = {}
     for i = 1, GHOST_ROWS do
-        local r = CreateFrame("Frame", nil, f)
+        -- Card: dark panel with a gold tooltip-style border
+        local r = CreateFrame("Frame", nil, f, "BackdropTemplate")
         r:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
-        r:SetSize(ROW_W, ROW_H - 6)
-        r.bg = r:CreateTexture(nil, "BACKGROUND")
-        r.bg:SetAllPoints(r)
-        r.bg:SetColorTexture(1, 1, 1, 0.04)
+        r:SetSize(ROW_W, ROW_H - 8)
+        r:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        r:SetBackdropColor(0.07, 0.06, 0.1, 0.9)
+        r:SetBackdropBorderColor(0.8, 0.65, 0.3, 0.9)
 
-        r.name = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        r.name:SetPoint("TOPLEFT", r, "TOPLEFT", 6, -5)
+        -- Badge: dungeon or raid icon in a gold frame, with the DPS rank
+        r.badgeFrame = r:CreateTexture(nil, "BORDER")
+        r.badgeFrame:SetSize(44, 44)
+        r.badgeFrame:SetPoint("TOPLEFT", r, "TOPLEFT", 10, -10)
+        r.badgeFrame:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.85)
+        r.badge = r:CreateTexture(nil, "ARTWORK")
+        r.badge:SetSize(40, 40)
+        r.badge:SetPoint("CENTER", r.badgeFrame, "CENTER", 0, 0)
+        r.badge:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        r.rank = r:CreateFontString(nil, "OVERLAY")
+        r.rank:SetFont(HEADING_FONT, 14, "OUTLINE")
+        r.rank:SetPoint("TOP", r.badgeFrame, "BOTTOM", 0, -3)
+
+        r.name = r:CreateFontString(nil, "OVERLAY")
+        r.name:SetFont(HEADING_FONT, 16, "")
+        r.name:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+        r.name:SetShadowOffset(1, -1)
+        r.name:SetPoint("TOPLEFT", r, "TOPLEFT", LEFT, -8)
         r.info = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r.info:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -6)
+        r.info:SetPoint("TOPRIGHT", r, "TOPRIGHT", -10, -10)
 
         r.bar = CreateFrame("StatusBar", nil, r)
-        r.bar:SetPoint("TOPLEFT", r, "TOPLEFT", 6, -22)
-        r.bar:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -22)
+        r.bar:SetPoint("TOPLEFT", r, "TOPLEFT", LEFT, -28)
+        r.bar:SetPoint("TOPRIGHT", r, "TOPRIGHT", -10, -28)
         r.bar:SetHeight(14)
         r.bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
         r.bar:SetStatusBarColor(0.75, 0.6, 1, 0.8)
@@ -1154,8 +1289,8 @@ local function BuildConfig()
 
         -- Timeline: 0:00 on the left, the kill time on the right
         r.tl = CreateFrame("Frame", nil, r)
-        r.tl:SetPoint("TOPLEFT", r, "TOPLEFT", 14, -42)
-        r.tl:SetPoint("TOPRIGHT", r, "TOPRIGHT", -14, -42)
+        r.tl:SetPoint("TOPLEFT", r, "TOPLEFT", LEFT + 8, -50)
+        r.tl:SetPoint("TOPRIGHT", r, "TOPRIGHT", -18, -50)
         r.tl:SetHeight(20)
         r.tl.line = r.tl:CreateTexture(nil, "BORDER")
         r.tl.line:SetPoint("LEFT", r.tl, "LEFT", 0, 0)
@@ -1227,6 +1362,13 @@ local function BuildConfig()
         local maxDps = 0
         for _, e in ipairs(list) do maxDps = math.max(maxDps, e.g.dps or 0) end
 
+        -- Rank of every ghost by DPS (across all ghosts, not just this page)
+        local byDps = {}
+        for key, g in pairs(db.ghosts) do table.insert(byDps, { key = key, dps = g.dps or 0 }) end
+        table.sort(byDps, function(a, b) return a.dps > b.dps end)
+        local rankOf = {}
+        for i, e in ipairs(byDps) do rankOf[e.key] = i end
+
         for i = 1, GHOST_ROWS do
             local r = rowsUI[i]
             local e = list[(page - 1) * GHOST_ROWS + i]
@@ -1235,6 +1377,12 @@ local function BuildConfig()
             else
                 local g = e.g
                 r.name:SetText(g.label or e.key)
+                r.badge:SetTexture(g.instanceType == "raid" and "Interface\\Icons\\INV_Misc_Head_Dragon_01"
+                    or "Interface\\Icons\\INV_Misc_Key_04")
+                local rank = rankOf[e.key] or 0
+                local rc = (rank == 1 and "|cffffd100") or (rank == 2 and "|cffd8d8e8")
+                    or (rank == 3 and "|cffe0915a") or "|cff9d9d9d"
+                r.rank:SetText(rc .. "#" .. rank .. "|r")
                 local where = g.instance
                     or (g.instanceType == "raid" and "Raid")
                     or (g.instanceType == "party" and "Dungeon") or "?"
@@ -1246,7 +1394,7 @@ local function BuildConfig()
                 r.tl.endText:SetText(Clock(g.duration or 0))
 
                 local w = r.tl:GetWidth()
-                if not w or w <= 0 then w = ROW_W - 28 end
+                if not w or w <= 0 then w = ROW_W - LEFT - 26 end
                 local dur = math.max(g.duration or 1, 1)
                 local n = 0
                 for _, cd in ipairs(g.cds or {}) do

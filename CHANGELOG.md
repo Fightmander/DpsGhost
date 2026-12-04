@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9 (beta)
+- New look for the settings window, in the style of Blizzard's journal and
+  guide windows: round portrait icon, "Your Ghosts" header with your totals
+  (bosses, best DPS, kills), section headings and gold dividers.
+- Each ghost is now a card with a gold border, a dungeon or raid badge and
+  its DPS rank (#1 gold, #2 silver, #3 bronze).
+
 ## 0.8 (beta)
 - Instance dropdown: when Show is set to Dungeons or Raids, pick one
   instance (e.g. Stratholme or Molten Core) from a list of the ones you
