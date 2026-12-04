@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12 (beta)
+- Boss portraits no longer show an empty square: the skull or dragon stays
+  until the boss's 3D model has loaded, and loading is retried once.
+
 ## 0.11 (beta)
 - Boss dropdown: when Show is Dungeons or Raids, pick a single boss (within
   the chosen instance). Defaults to All bosses.
