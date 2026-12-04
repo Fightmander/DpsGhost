@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8 (beta)
+- Instance dropdown: when Show is set to Dungeons or Raids, pick one
+  instance (e.g. Stratholme or Molten Core) from a list of the ones you
+  have ghosts in. Defaults to All instances; hidden when Show is All.
+
 ## 0.7 (beta)
 - Potions on the timeline: drinking a potion during a boss fight is now
   recorded with the potion's own icon and name, in a blue frame (trinkets

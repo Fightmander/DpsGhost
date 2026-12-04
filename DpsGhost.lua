@@ -724,6 +724,7 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
         end
         if db.listFilter == nil then db.listFilter = "all" end
         if db.listSort == nil then db.listSort = "newest" end
+        if db.listInstance == nil then db.listInstance = "all" end
         local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
         db.diag = { version = meta and meta(ADDON_NAME, "Version") or "?", started = date("%Y-%m-%d %H:%M:%S"),
             hasDamageMeter = DM ~= nil }
@@ -927,7 +928,11 @@ end
 local function SortedGhosts()
     local list = {}
     for key, g in pairs(db.ghosts) do
-        if db.listFilter == "all" or g.instanceType == db.listFilter then
+        local typeOk = db.listFilter == "all" or g.instanceType == db.listFilter
+        -- The instance filter only applies while showing dungeons or raids
+        local instOk = db.listFilter == "all" or db.listInstance == "all"
+            or (g.instance or "Unknown") == db.listInstance
+        if typeOk and instOk then
             table.insert(list, { key = key, g = g })
         end
     end
@@ -1027,7 +1032,8 @@ local function BuildConfig()
     showLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 5)
     showLabel:SetText("Show:")
     local showB = AddCycle(f, 110, function() return FILTERS end,
-        function() return db.listFilter end, function(v) db.listFilter = v page = 1 end)
+        function() return db.listFilter end,
+        function(v) db.listFilter = v db.listInstance = "all" page = 1 end)
     showB:SetPoint("LEFT", showLabel, "RIGHT", 6, 0)
     local sortLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     sortLabel:SetPoint("LEFT", showB, "RIGHT", 18, 0)
@@ -1038,6 +1044,83 @@ local function BuildConfig()
     local hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     hint:SetPoint("LEFT", sortB, "RIGHT", 10, 0)
     hint:SetText("right-click to go back")
+    y = y - 30
+
+    -- Instance: a dropdown of the dungeons (or raids) you have ghosts in.
+    -- Only shown while Show is Dungeons or Raids; defaults to all of them.
+    local instLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    instLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 5)
+    instLabel:SetText("Instance:")
+
+    local menu = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    menu:SetFrameStrata("FULLSCREEN_DIALOG")
+    menu:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    menu:SetBackdropColor(0.05, 0.05, 0.08, 0.95)
+    menu:SetBackdropBorderColor(0.7, 0.55, 1, 0.8)
+    menu:Hide()
+    menu.buttons = {}
+
+    local function InstanceNames()
+        local seen, names = {}, {}
+        for _, g in pairs(db.ghosts) do
+            if g.instanceType == db.listFilter then
+                local n = g.instance or "Unknown"
+                if not seen[n] then seen[n] = true table.insert(names, n) end
+            end
+        end
+        table.sort(names)
+        return names
+    end
+
+    local instB
+    local function ShowInstanceMenu()
+        local names = InstanceNames()
+        table.insert(names, 1, "all")
+        for i, n in ipairs(names) do
+            local b = menu.buttons[i]
+            if not b then
+                b = CreateFrame("Button", nil, menu)
+                b:SetSize(200, 18)
+                b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+                b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                b.text:SetPoint("LEFT", b, "LEFT", 6, 0)
+                b:SetScript("OnClick", function(self)
+                    db.listInstance = self.value
+                    page = 1
+                    menu:Hide()
+                    RefreshConfig()
+                end)
+                menu.buttons[i] = b
+            end
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT", menu, "TOPLEFT", 4, -4 - (i - 1) * 18)
+            b.value = n
+            local label = n == "all" and "All instances" or n
+            if n == db.listInstance then label = "|cffffd100" .. label .. "|r" end
+            b.text:SetText(label)
+            b:Show()
+        end
+        for i = #names + 1, #menu.buttons do menu.buttons[i]:Hide() end
+        menu:SetSize(208, 8 + #names * 18)
+        menu:ClearAllPoints()
+        menu:SetPoint("TOPLEFT", instB, "BOTTOMLEFT", 0, -2)
+        menu:Show()
+    end
+
+    instB = AddButton(f, 200, "", function()
+        if menu:IsShown() then menu:Hide() else ShowInstanceMenu() end
+    end)
+    instB:SetPoint("LEFT", instLabel, "RIGHT", 6, 0)
+    instB.Refresh = function(self)
+        local active = db.listFilter ~= "all"
+        instLabel:SetShown(active)
+        self:SetShown(active)
+        if not active then menu:Hide() end
+        local cur = db.listInstance == "all" and "All instances" or db.listInstance
+        self:SetText(cur .. "  v")
+    end
+    table.insert(refreshers, instB)
+    f:HookScript("OnHide", function() menu:Hide() end)
     y = y - 30
 
     -- One row per ghost: name and details, a DPS bar (scaled to your best
