@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Damage by spell: spell names and amounts are brighter, with a shadow, so
+  they read clearly on the bars.
+
 ## 0.13 (beta)
 - Damage by spell: click a boss's card in the settings window to open a
   damage-meter style breakdown of that kill beside the window: each spell's

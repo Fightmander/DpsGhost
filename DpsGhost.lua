@@ -1310,6 +1310,12 @@ local function BuildDetails(parent)
         r.name:SetPoint("RIGHT", r.amount, "LEFT", -6, 0)
         r.name:SetJustifyH("LEFT")
         r.name:SetWordWrap(false)
+        -- Bright text with a dark shadow so names read clearly on the bars
+        for _, fs in ipairs({ r.name, r.amount }) do
+            fs:SetTextColor(1, 1, 1)
+            fs:SetShadowColor(0, 0, 0, 1)
+            fs:SetShadowOffset(1, -1)
+        end
         r:EnableMouse(true)
         r:SetScript("OnEnter", function(self)
             local s = self.spell
@@ -1354,9 +1360,9 @@ local function ShowDetails(parent, g)
             r.bar:SetMinMaxValues(0, top)
             r.bar:SetValue(s.amt)
             if s.pet then
-                r.bar:SetStatusBarColor(0.45, 0.8, 0.45, 0.75) -- pet / guardian damage
+                r.bar:SetStatusBarColor(0.45, 0.8, 0.45, 0.6) -- pet / guardian damage
             else
-                r.bar:SetStatusBarColor(0.75, 0.6, 1, 0.75)
+                r.bar:SetStatusBarColor(0.75, 0.6, 1, 0.6)
             end
             r.name:SetText(SpellLabel(s))
             r.amount:SetText(string.format("%s  |cffffd100%.1f%%|r", Short(s.amt),
