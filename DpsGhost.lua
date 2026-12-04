@@ -118,7 +118,7 @@ end
 ------------------------------------------------------------------------
 
 local race = CreateFrame("Frame", "DpsGhostRaceFrame", UIParent, "BackdropTemplate")
-race:SetSize(300, 74)
+race:SetSize(300, 112)
 race:SetPoint("CENTER", UIParent, "CENTER", 0, -180)
 race:SetMovable(true)
 race:SetClampedToScreen(true)
@@ -157,6 +157,81 @@ race.live = MakeBar(-44, 1, 0.75, 0.2, 0.95)
 race.ghost.text:SetText("Ghost")
 race.live.text:SetText("You")
 
+-- Cooldown timeline: the ghost's cooldowns (faded, top row) and yours
+-- (bottom row), placed by the time in the fight they were used.
+local tl = CreateFrame("Frame", nil, race)
+tl:SetPoint("TOPLEFT", race, "TOPLEFT", 8, -66)
+tl:SetPoint("TOPRIGHT", race, "TOPRIGHT", -8, -66)
+tl:SetHeight(38)
+tl.bg = tl:CreateTexture(nil, "BACKGROUND")
+tl.bg:SetAllPoints(tl)
+tl.bg:SetColorTexture(1, 1, 1, 0.05)
+tl.mid = tl:CreateTexture(nil, "BORDER")
+tl.mid:SetPoint("LEFT", tl, "LEFT", 0, 0)
+tl.mid:SetPoint("RIGHT", tl, "RIGHT", 0, 0)
+tl.mid:SetHeight(1)
+tl.mid:SetColorTexture(1, 1, 1, 0.15)
+tl.now = tl:CreateTexture(nil, "OVERLAY")
+tl.now:SetSize(2, 38)
+tl.now:SetColorTexture(1, 0.85, 0.3, 0.9)
+race.tl = tl
+
+local function SpellIconOf(id)
+    local icon
+    if C_Spell and C_Spell.GetSpellTexture then icon = C_Spell.GetSpellTexture(id) end
+    if not icon and GetSpellTexture then icon = GetSpellTexture(id) end
+    return icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+end
+
+local function SpellNameOf(id)
+    if C_Spell and C_Spell.GetSpellName then
+        local n = C_Spell.GetSpellName(id)
+        if n then return n end
+    end
+    if GetSpellInfo then
+        local n = GetSpellInfo(id)
+        if n then return n end
+    end
+    return "Spell " .. id
+end
+
+local markers = {}
+local function Marker(i)
+    if not markers[i] then
+        local m = tl:CreateTexture(nil, "ARTWORK")
+        m:SetSize(16, 16)
+        m:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        markers[i] = m
+    end
+    return markers[i]
+end
+
+-- span = how many seconds the strip covers
+local function DrawTimeline(ghostCds, myCds, elapsed, span)
+    local w = tl:GetWidth()
+    if not w or w <= 0 then return end
+    local n = 0
+    local function place(list, y, alpha, faded, upTo)
+        for _, cd in ipairs(list or {}) do
+            if cd.t <= upTo then
+                n = n + 1
+                local m = Marker(n)
+                m:SetTexture(SpellIconOf(cd.id))
+                m:SetDesaturated(faded)
+                m:SetAlpha(alpha)
+                m:ClearAllPoints()
+                m:SetPoint("CENTER", tl, "TOPLEFT", (cd.t / span) * w, y)
+                m:Show()
+            end
+        end
+    end
+    place(ghostCds, -10, 0.5, true, span)   -- the ghost's whole run, ahead of time
+    place(myCds, -28, 1, false, elapsed)     -- yours, as they happen
+    for i = n + 1, #markers do markers[i]:Hide() end
+    tl.now:ClearAllPoints()
+    tl.now:SetPoint("TOP", tl, "TOPLEFT", math.min(elapsed / span, 1) * w, 0)
+end
+
 race:SetScript("OnDragStart", function(self) self:StartMoving() end)
 race:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
@@ -169,7 +244,7 @@ end)
 ------------------------------------------------------------------------
 
 local results = CreateFrame("Frame", "DpsGhostResultsFrame", UIParent, "BackdropTemplate")
-results:SetSize(320, 96)
+results:SetSize(340, 112)
 results:SetPoint("TOP", race, "BOTTOM", 0, -8)
 results:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
 results:SetBackdropColor(0, 0, 0, 0.75)
@@ -184,19 +259,24 @@ results.line1 = results:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 results.line1:SetPoint("TOP", results.headline, "BOTTOM", 0, -8)
 results.line2 = results:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 results.line2:SetPoint("TOP", results.line1, "BOTTOM", 0, -6)
+results.line3 = results:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+results.line3:SetPoint("TOP", results.line2, "BOTTOM", 0, -6)
+results.line3:SetWidth(320)
 
 local close = CreateFrame("Button", nil, results, "UIPanelCloseButton")
 close:SetPoint("TOPRIGHT", 2, 2)
 
-local function ShowResults(headline, color, line1, line2)
+local function ShowResults(headline, color, line1, line2, line3)
     if not db.results then
         Print(headline .. (line1 and (" - " .. line1) or ""))
+        if line3 then Print(line3) end
         return
     end
     results.headline:SetText(headline)
     results.headline:SetTextColor(color[1], color[2], color[3])
     results.line1:SetText(line1 or "")
     results.line2:SetText(line2 or "")
+    results.line3:SetText(line3 or "")
     results:Show()
     results.hideAt = GetTime() + 20
 end
@@ -225,9 +305,78 @@ local function BossStart(encounterID, name, difficultyID)
         start = GetTime(),
         key = string.format("boss:%d:%d:%d", encounterID, difficultyID or 0, SpecID()),
         label = name or ("Boss " .. encounterID),
+        cds = {}, -- cooldowns used: { t = seconds into the fight, id = spellID }
     }
     race.title:SetText(fight.label)
     race:Show()
+end
+
+------------------------------------------------------------------------
+-- Cooldown tracking: any spell or item you use with a cooldown of 30s or
+-- more (big damage spells, trinkets, potions) is marked on the timeline.
+------------------------------------------------------------------------
+
+local MIN_CD = 30
+local MAX_MARKS = 30
+local isBigCd = {} -- [spellID] = true/false once known
+
+local function CooldownSeconds(id)
+    if GetSpellBaseCooldown then
+        local ok, ms = pcall(GetSpellBaseCooldown, id)
+        if ok and ms and not IsSecret(ms) and ms > 0 then return ms / 1000, true end
+    end
+    -- Items (potions, trinkets) have no base cooldown; check the live one
+    local start, duration
+    if C_Spell and C_Spell.GetSpellCooldown then
+        local ok, info = pcall(C_Spell.GetSpellCooldown, id)
+        if ok and type(info) == "table" then start, duration = info.startTime, info.duration end
+    elseif GetSpellCooldown then
+        start, duration = GetSpellCooldown(id)
+    end
+    if duration ~= nil and not IsSecret(duration) then return duration, false end
+    return 0, false
+end
+
+local function IsBigCooldown(id)
+    if isBigCd[id] ~= nil then return isBigCd[id] end
+    local secs, fromBase = CooldownSeconds(id)
+    local big = secs >= MIN_CD
+    -- Remember yes answers, and no answers from the fixed base cooldown
+    if big or fromBase then isBigCd[id] = big end
+    return big
+end
+
+local function OnSpellCast(spellID)
+    local f = fight
+    if not f then return end
+    if spellID == nil or IsSecret(spellID) then Diag("castSpellHidden", true) return end
+    Diag("castSpellHidden", false)
+    local t = GetTime() - f.start
+    -- Check a moment later, once the cooldown has started
+    C_Timer.After(0.2, function()
+        if #f.cds < MAX_MARKS and IsBigCooldown(spellID) then
+            table.insert(f.cds, { t = t, id = spellID })
+        end
+    end)
+end
+
+-- "Rapid Fire 0:15 (ghost 0:12)" for the first few cooldowns the ghost used
+local function CompareCooldowns(mine, ghostCds)
+    if not ghostCds or #ghostCds == 0 then return nil end
+    local firstMine = {}
+    for _, cd in ipairs(mine or {}) do
+        if not firstMine[cd.id] then firstMine[cd.id] = cd.t end
+    end
+    local parts, seen = {}, {}
+    for _, cd in ipairs(ghostCds) do
+        if not seen[cd.id] and #parts < 3 then
+            seen[cd.id] = true
+            local you = firstMine[cd.id]
+            table.insert(parts, string.format("%s %s (ghost %s)", SpellNameOf(cd.id),
+                you and Clock(you) or "not used", Clock(cd.t)))
+        end
+    end
+    return table.concat(parts, "  -  ")
 end
 
 -- Your damage: handed straight to a bar. The game draws it; the addon never
@@ -260,6 +409,11 @@ local function UpdateRace()
     race.timer:SetText(Clock(elapsed))
 
     local g = testRace and testRace.ghost or Ghost(f.key)
+
+    -- Timeline covers the ghost's whole fight (or a minute+ with no ghost)
+    local span = g and math.max(g.duration or 0, elapsed) * 1.05 or math.max(60, elapsed * 1.25)
+    DrawTimeline(g and g.cds, f.cds, elapsed, span)
+
     if not g then
         race.ghost.value:SetText("no ghost yet")
         race.ghost:SetValue(0)
@@ -288,9 +442,10 @@ local function UpdateRace()
     FeedLive(race.live, true)
 end
 
-local function SaveRun(key, label, dps, total, duration)
+local function SaveRun(key, label, dps, total, duration, cds)
     local g = db.ghosts[key]
-    local run = { dps = dps, total = total, duration = duration, date = date("%Y-%m-%d"), label = label }
+    local run = { dps = dps, total = total, duration = duration, date = date("%Y-%m-%d"), label = label,
+        cds = cds }
     db.history[key] = db.history[key] or {}
     table.insert(db.history[key], 1, run)
     while #db.history[key] > HISTORY do table.remove(db.history[key]) end
@@ -311,8 +466,8 @@ local function FinishFight(f)
 
     local total, _, from = ReadFinishedFight()
     local dur = f.endTime - f.start -- the encounter's own length
-    Diag("lastFight", string.format("%s: %s, %s, total %s, %.0fs, read from %s",
-        date("%H:%M:%S"), f.label, f.success and "kill" or "wipe", tostring(total), dur, tostring(from)))
+    Diag("lastFight", string.format("%s: %s, %s, total %s, %.0fs, read from %s, %d cooldown marks",
+        date("%H:%M:%S"), f.label, f.success and "kill" or "wipe", tostring(total), dur, tostring(from), #f.cds))
 
     if not total then
         ShowResults("No result", { 0.7, 0.7, 0.7 }, "The game didn't share your damage for this fight.",
@@ -328,17 +483,19 @@ local function FinishFight(f)
         return
     end
 
-    local newBest, old = SaveRun(f.key, f.label, dps, total, dur)
+    local newBest, old = SaveRun(f.key, f.label, dps, total, dur, f.cds)
+    local cdLine = old and CompareCooldowns(f.cds, old.cds)
     if not old then
         ShowResults("Ghost set!", { 0.75, 0.6, 1 }, string.format("%s DPS on %s", Short(dps), f.label),
-            "Next time you'll race this run.")
+            "Next time you'll race this run.",
+            #f.cds > 0 and (#f.cds .. " cooldown(s) saved on the timeline") or nil)
     elseif newBest then
         ShowResults(string.format("Ghost beaten by %.1f%%!", (dps / old.dps - 1) * 100), { 0.3, 1, 0.4 },
-            string.format("New best: %s DPS (was %s)", Short(dps), Short(old.dps)), f.label)
+            string.format("New best: %s DPS (was %s)", Short(dps), Short(old.dps)), f.label, cdLine)
         if db.sound then PlaySound(SOUNDKIT and SOUNDKIT.UI_EPICLOOT_TOAST or 31578, "Master") end
     else
         ShowResults(string.format("Ghost wins by %.1f%%", (1 - dps / old.dps) * 100), { 1, 0.75, 0.3 },
-            string.format("You: %s DPS - Ghost: %s DPS", Short(dps), Short(old.dps)), f.label)
+            string.format("You: %s DPS - Ghost: %s DPS", Short(dps), Short(old.dps)), f.label, cdLine)
     end
 end
 
@@ -389,6 +546,11 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("ADDON_LOADED")
 ev:RegisterEvent("ENCOUNTER_START")
 ev:RegisterEvent("ENCOUNTER_END")
+if ev.RegisterUnitEvent then
+    ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+else
+    ev:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+end
 
 ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
     if event == "ADDON_LOADED" then
@@ -412,6 +574,8 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
             race:ClearAllPoints()
             race:SetPoint(db.pos.p, UIParent, db.pos.rp, db.pos.x, db.pos.y)
         end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if a1 == "player" then OnSpellCast(a3) end
     elseif event == "ENCOUNTER_START" then
         BossStart(a1, a2, a3)
     elseif event == "ENCOUNTER_END" then
@@ -444,7 +608,10 @@ local unlocked = false
 local config, RefreshConfig -- settings window, built on first open
 
 local function StartTest()
-    testRace = { start = GetTime(), length = 12, myDps = 1050, ghost = { dps = 1000, duration = 12 } }
+    -- Sample cooldowns: Rapid Fire and Arcane Power icons, a little apart
+    testRace = { start = GetTime(), length = 12, myDps = 1050,
+        cds = { { t = 3, id = 3045 }, { t = 8, id = 12042 } },
+        ghost = { dps = 1000, duration = 12, cds = { { t = 2, id = 3045 }, { t = 6, id = 12042 } } } }
     race.title:SetText("Test race")
     race:Show()
 end
