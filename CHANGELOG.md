@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10 (beta)
+- Show, Sort and Instance are now dropdown lists in the Dungeon Journal's
+  style: a dark box with a down arrow that opens a list, current choice
+  checked in gold.
+- All buttons in the window have the journal's dark and gold look.
+- Boss portraits: each kill records which boss it was, and its card shows
+  the boss's 3D portrait. Older ghosts show a skull (dungeon) or dragon (raid)
+  until you kill that boss again.
+
 ## 0.9 (beta)
 - New look for the settings window, in the style of Blizzard's journal and
   guide windows: round portrait icon, "Your Ghosts" header with your totals

@@ -352,6 +352,29 @@ local function TypeFromDifficulty(difficultyID)
     return nil
 end
 
+-- The boss's creature ID, for its portrait in the settings window. Taken
+-- from the boss unit, or your target if its name matches the encounter.
+local function NpcIdFromGUID(guid)
+    if not guid or IsSecret(guid) then return nil end
+    local kind, _, _, _, _, npcID = strsplit("-", guid)
+    if kind == "Creature" or kind == "Vehicle" then return tonumber(npcID) end
+end
+
+local function CaptureBoss(f)
+    if not f or f.npcID or (f.bossTries or 0) > 300 then return end
+    f.bossTries = (f.bossTries or 0) + 1
+    for _, unit in ipairs({ "boss1", "target", "focus" }) do
+        if UnitExists(unit) then
+            local name = UnitName(unit)
+            local named = name and not IsSecret(name) and name == f.label
+            if unit == "boss1" or named then
+                local id = NpcIdFromGUID(UnitGUID(unit))
+                if id then f.npcID = id return end
+            end
+        end
+    end
+end
+
 local function BossStart(encounterID, name, difficultyID)
     if not db.enabled then return end
     local instName, instType = GetInstanceInfo()
@@ -369,6 +392,7 @@ local function BossStart(encounterID, name, difficultyID)
     }
     race.title:SetText(fight.label)
     race:Show()
+    CaptureBoss(fight)
 end
 
 ------------------------------------------------------------------------
@@ -548,6 +572,7 @@ end
 local function UpdateRace()
     local f = testRace or fight
     if not f then return end
+    if fight and not testRace then CaptureBoss(fight) end -- until found
     local elapsed = GetTime() - f.start
     race.timer:SetText(Clock(elapsed))
 
@@ -589,7 +614,8 @@ local function SaveRun(f, dps, total, duration)
     local key = f.key
     local g = db.ghosts[key]
     local run = { dps = dps, total = total, duration = duration, date = date("%Y-%m-%d"), ts = time(),
-        label = f.label, cds = f.cds, instance = f.instance, instanceType = f.instanceType }
+        label = f.label, cds = f.cds, instance = f.instance, instanceType = f.instanceType,
+        npcID = f.npcID }
     db.history[key] = db.history[key] or {}
     table.insert(db.history[key], 1, run)
     while #db.history[key] > HISTORY do table.remove(db.history[key]) end
@@ -600,6 +626,7 @@ local function SaveRun(f, dps, total, duration)
     -- The ghost stays, but fill in where it was if it predates that info
     g.instance = g.instance or f.instance
     g.instanceType = g.instanceType or f.instanceType
+    g.npcID = g.npcID or f.npcID
     return false, g
 end
 
@@ -898,9 +925,37 @@ local function AddCheck(parent, x, y, label, get, set)
     return cb
 end
 
+-- Buttons in the style of the Dungeon Journal: dark box, thin gold border,
+-- light text; the border brightens on hover.
+local BTN_BORDER = { 0.62, 0.5, 0.28 }
+local BTN_BORDER_HOVER = { 1, 0.82, 0.35 }
+
+local function StyleButton(b)
+    b:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 10,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 },
+    })
+    b:SetBackdropColor(0.09, 0.07, 0.05, 0.95)
+    b:SetBackdropBorderColor(BTN_BORDER[1], BTN_BORDER[2], BTN_BORDER[3], 1)
+    b:HookScript("OnEnter", function(self)
+        self:SetBackdropBorderColor(BTN_BORDER_HOVER[1], BTN_BORDER_HOVER[2], BTN_BORDER_HOVER[3], 1)
+        self:SetBackdropColor(0.16, 0.12, 0.07, 0.95)
+    end)
+    b:HookScript("OnLeave", function(self)
+        self:SetBackdropBorderColor(BTN_BORDER[1], BTN_BORDER[2], BTN_BORDER[3], 1)
+        self:SetBackdropColor(0.09, 0.07, 0.05, 0.95)
+    end)
+end
+
 local function AddButton(parent, width, text, onClick)
-    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
     b:SetSize(width, 24)
+    StyleButton(b)
+    local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    fs:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b:SetFontString(fs)
+    b:SetPushedTextOffset(1, -1)
     b:SetText(text)
     b:SetScript("OnClick", onClick)
     return b
@@ -951,22 +1006,90 @@ local function SortedGhosts()
     return list
 end
 
--- A button that cycles through options (left-click next, right-click back)
-local function AddCycle(parent, width, getOptions, get, set)
-    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    b:SetSize(width, 22)
-    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    b:SetScript("OnClick", function(self, button)
-        local opts, cur, idx = getOptions(), get(), 1
-        for i, o in ipairs(opts) do if o.value == cur then idx = i end end
-        idx = idx + (button == "RightButton" and -1 or 1)
-        if idx > #opts then idx = 1 elseif idx < 1 then idx = #opts end
-        set(opts[idx].value)
-        RefreshConfig()
+-- Dropdown in the style of the Dungeon Journal's language picker: a dark
+-- box with the current choice and a down arrow; clicking opens a list.
+-- One list is shared by all dropdowns, so only one is ever open.
+local dropMenu
+local function DropMenu()
+    if dropMenu then return dropMenu end
+    local m = CreateFrame("Frame", "DpsGhostDropMenu", UIParent, "BackdropTemplate")
+    m:SetFrameStrata("FULLSCREEN_DIALOG")
+    m:SetClampedToScreen(true)
+    m:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 10,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 },
+    })
+    m:SetBackdropColor(0.06, 0.05, 0.04, 0.97)
+    m:SetBackdropBorderColor(BTN_BORDER[1], BTN_BORDER[2], BTN_BORDER[3], 1)
+    m.items = {}
+    m:Hide()
+    dropMenu = m
+    return m
+end
+
+local function OpenDropMenu(owner, options, current, onPick)
+    local m = DropMenu()
+    if m:IsShown() and m.owner == owner then m:Hide() return end
+    m.owner = owner
+    local width = owner:GetWidth()
+    for i, o in ipairs(options) do
+        local it = m.items[i]
+        if not it then
+            it = CreateFrame("Button", nil, m)
+            it:SetHeight(20)
+            it:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+            it.text = it:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            it.text:SetPoint("LEFT", it, "LEFT", 10, 0)
+            it.check = it:CreateTexture(nil, "OVERLAY")
+            it.check:SetSize(14, 14)
+            it.check:SetPoint("RIGHT", it, "RIGHT", -8, 0)
+            it.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+            m.items[i] = it
+        end
+        it:ClearAllPoints()
+        it:SetPoint("TOPLEFT", m, "TOPLEFT", 3, -4 - (i - 1) * 20)
+        it:SetWidth(width - 6)
+        local selected = o.value == current
+        it.text:SetText(o.text)
+        it.text:SetTextColor(selected and 1 or 0.9, selected and 0.82 or 0.9, selected and 0.2 or 0.9)
+        it.check:SetShown(selected)
+        it:SetScript("OnClick", function()
+            m:Hide()
+            onPick(o.value)
+        end)
+        it:Show()
+    end
+    for i = #options + 1, #m.items do m.items[i]:Hide() end
+    m:SetSize(width, 8 + #options * 20)
+    m:ClearAllPoints()
+    m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
+    m:Show()
+end
+
+local function AddDropdown(parent, width, getOptions, get, set)
+    local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    b:SetSize(width, 24)
+    StyleButton(b)
+    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    b.text:SetPoint("LEFT", b, "LEFT", 10, 0)
+    b.text:SetPoint("RIGHT", b, "RIGHT", -24, 0)
+    b.text:SetJustifyH("LEFT")
+    b.arrow = b:CreateTexture(nil, "OVERLAY")
+    b.arrow:SetSize(16, 16)
+    b.arrow:SetPoint("RIGHT", b, "RIGHT", -5, -1)
+    b.arrow:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
+    b:SetScript("OnClick", function(self)
+        OpenDropMenu(self, getOptions(), get(), function(v)
+            set(v)
+            RefreshConfig()
+        end)
     end)
     b.Refresh = function(self)
+        local cur = get()
+        self.text:SetText(cur)
         for _, o in ipairs(getOptions()) do
-            if o.value == get() then self:SetText(o.text) end
+            if o.value == cur then self.text:SetText(o.text) end
         end
     end
     table.insert(refreshers, b)
@@ -1140,40 +1263,25 @@ local function BuildConfig()
     nextB:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, y + 4)
     y = y - 24
 
-    -- Show: All / Dungeons / Raids   Sort: Newest / Oldest / By instance / DPS
+    -- Show / Sort / Instance dropdowns, in the Dungeon Journal's style.
+    -- Instance only appears while Show is Dungeons or Raids.
     local showLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    showLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 5)
-    showLabel:SetText("Show:")
-    local showB = AddCycle(f, 110, function() return FILTERS end,
+    showLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 6)
+    showLabel:SetText("Show")
+    local showB = AddDropdown(f, 130, function() return FILTERS end,
         function() return db.listFilter end,
         function(v) db.listFilter = v db.listInstance = "all" page = 1 end)
-    showB:SetPoint("LEFT", showLabel, "RIGHT", 6, 0)
+    showB:SetPoint("LEFT", showLabel, "RIGHT", 8, 0)
+
     local sortLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    sortLabel:SetPoint("LEFT", showB, "RIGHT", 18, 0)
-    sortLabel:SetText("Sort:")
-    local sortB = AddCycle(f, 130, function() return SORTS end,
+    sortLabel:SetPoint("LEFT", showB, "RIGHT", 20, 0)
+    sortLabel:SetText("Sort")
+    local sortB = AddDropdown(f, 150, function() return SORTS end,
         function() return db.listSort end, function(v) db.listSort = v page = 1 end)
-    sortB:SetPoint("LEFT", sortLabel, "RIGHT", 6, 0)
-    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    hint:SetPoint("LEFT", sortB, "RIGHT", 10, 0)
-    hint:SetText("right-click to go back")
-    y = y - 30
+    sortB:SetPoint("LEFT", sortLabel, "RIGHT", 8, 0)
+    y = y - 32
 
-    -- Instance: a dropdown of the dungeons (or raids) you have ghosts in.
-    -- Only shown while Show is Dungeons or Raids; defaults to all of them.
-    local instLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    instLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 5)
-    instLabel:SetText("Instance:")
-
-    local menu = CreateFrame("Frame", nil, f, "BackdropTemplate")
-    menu:SetFrameStrata("FULLSCREEN_DIALOG")
-    menu:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-    menu:SetBackdropColor(0.05, 0.05, 0.08, 0.95)
-    menu:SetBackdropBorderColor(0.7, 0.55, 1, 0.8)
-    menu:Hide()
-    menu.buttons = {}
-
-    local function InstanceNames()
+    local function InstanceOptions()
         local seen, names = {}, {}
         for _, g in pairs(db.ghosts) do
             if g.instanceType == db.listFilter then
@@ -1182,59 +1290,25 @@ local function BuildConfig()
             end
         end
         table.sort(names)
-        return names
+        local opts = { { value = "all", text = "All instances" } }
+        for _, n in ipairs(names) do table.insert(opts, { value = n, text = n }) end
+        return opts
     end
 
-    local instB
-    local function ShowInstanceMenu()
-        local names = InstanceNames()
-        table.insert(names, 1, "all")
-        for i, n in ipairs(names) do
-            local b = menu.buttons[i]
-            if not b then
-                b = CreateFrame("Button", nil, menu)
-                b:SetSize(200, 18)
-                b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-                b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                b.text:SetPoint("LEFT", b, "LEFT", 6, 0)
-                b:SetScript("OnClick", function(self)
-                    db.listInstance = self.value
-                    page = 1
-                    menu:Hide()
-                    RefreshConfig()
-                end)
-                menu.buttons[i] = b
-            end
-            b:ClearAllPoints()
-            b:SetPoint("TOPLEFT", menu, "TOPLEFT", 4, -4 - (i - 1) * 18)
-            b.value = n
-            local label = n == "all" and "All instances" or n
-            if n == db.listInstance then label = "|cffffd100" .. label .. "|r" end
-            b.text:SetText(label)
-            b:Show()
-        end
-        for i = #names + 1, #menu.buttons do menu.buttons[i]:Hide() end
-        menu:SetSize(208, 8 + #names * 18)
-        menu:ClearAllPoints()
-        menu:SetPoint("TOPLEFT", instB, "BOTTOMLEFT", 0, -2)
-        menu:Show()
-    end
-
-    instB = AddButton(f, 200, "", function()
-        if menu:IsShown() then menu:Hide() else ShowInstanceMenu() end
-    end)
-    instB:SetPoint("LEFT", instLabel, "RIGHT", 6, 0)
-    instB.Refresh = function(self)
+    local instLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    instLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 20, y - 6)
+    instLabel:SetText("Instance")
+    local instB = AddDropdown(f, 230, InstanceOptions,
+        function() return db.listInstance end, function(v) db.listInstance = v page = 1 end)
+    instB:SetPoint("LEFT", instLabel, "RIGHT", 8, 0)
+    -- Hidden while showing everything
+    table.insert(refreshers, { Refresh = function()
         local active = db.listFilter ~= "all"
         instLabel:SetShown(active)
-        self:SetShown(active)
-        if not active then menu:Hide() end
-        local cur = db.listInstance == "all" and "All instances" or db.listInstance
-        self:SetText(cur .. "  v")
-    end
-    table.insert(refreshers, instB)
-    f:HookScript("OnHide", function() menu:Hide() end)
-    y = y - 30
+        instB:SetShown(active)
+    end })
+    f:HookScript("OnHide", function() if dropMenu then dropMenu:Hide() end end)
+    y = y - 32
 
     -- One row per ghost: name and details, a DPS bar (scaled to your best
     -- ghost) and a cooldown timeline with each cooldown's icon and time.
@@ -1263,6 +1337,11 @@ local function BuildConfig()
         r.badge:SetSize(40, 40)
         r.badge:SetPoint("CENTER", r.badgeFrame, "CENTER", 0, 0)
         r.badge:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        -- The boss's own 3D portrait, when the kill recorded which boss it was
+        r.model = CreateFrame("PlayerModel", nil, r)
+        r.model:SetSize(40, 40)
+        r.model:SetPoint("CENTER", r.badgeFrame, "CENTER", 0, 0)
+        r.model:Hide()
         r.rank = r:CreateFontString(nil, "OVERLAY")
         r.rank:SetFont(HEADING_FONT, 14, "OUTLINE")
         r.rank:SetPoint("TOP", r.badgeFrame, "BOTTOM", 0, -3)
@@ -1377,8 +1456,24 @@ local function BuildConfig()
             else
                 local g = e.g
                 r.name:SetText(g.label or e.key)
-                r.badge:SetTexture(g.instanceType == "raid" and "Interface\\Icons\\INV_Misc_Head_Dragon_01"
-                    or "Interface\\Icons\\INV_Misc_Key_04")
+                local shown = false
+                if g.npcID then
+                    shown = pcall(function()
+                        r.model:ClearModel()
+                        r.model:SetCreature(g.npcID)
+                        r.model:SetPortraitZoom(1)
+                        r.model:SetCamDistanceScale(1)
+                        r.model:SetPosition(0, 0, 0)
+                    end)
+                end
+                if shown then
+                    r.badge:SetColorTexture(0.03, 0.03, 0.05, 1) -- dark backdrop behind the model
+                    r.model:Show()
+                else
+                    r.model:Hide()
+                    r.badge:SetTexture(g.instanceType == "raid" and "Interface\\Icons\\INV_Misc_Head_Dragon_01"
+                        or "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01")
+                end
                 local rank = rankOf[e.key] or 0
                 local rc = (rank == 1 and "|cffffd100") or (rank == 2 and "|cffd8d8e8")
                     or (rank == 3 and "|cffe0915a") or "|cff9d9d9d"
