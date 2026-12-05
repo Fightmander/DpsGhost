@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14 (beta)
 - Renamed to DPS Ghost Forever (addon list, settings window and minimap
   tooltip). Your ghosts and settings are kept.
 - Damage by spell: spell names and amounts are brighter, with a shadow, so
