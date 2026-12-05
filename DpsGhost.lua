@@ -745,7 +745,15 @@ local Share = {
 }
 
 function Share.MyName()
-    local name, realm = UnitFullName and UnitFullName("player")
+    -- ("UnitFullName and UnitFullName(...)" would keep only the first
+    -- value, the name, and lose the realm)
+    local name, realm
+    if UnitFullName then name, realm = UnitFullName("player") end
+    if not realm or realm == "" then
+        local n2, r2 = UnitName("player")
+        name = name or n2
+        realm = r2
+    end
     name = name or UnitName("player")
     realm = (realm and realm ~= "") and realm or (GetNormalizedRealmName and GetNormalizedRealmName()) or ""
     return realm ~= "" and (name .. "-" .. realm) or name
@@ -765,6 +773,7 @@ end
 function Share.IsMe(name)
     local k = NameKey(name)
     return k == NameKey(Share.MyName()) or k == NameKey(UnitName("player"))
+        or (GetUnitName and k == NameKey(GetUnitName("player", true)))
 end
 
 -- How a name is shown in the Standings
@@ -889,6 +898,11 @@ function Share.OnMessage(prefix, text, channel, sender)
     if prefix ~= Share.PREFIX or not db then return end
     if IsSecret(text) or IsSecret(sender) or type(text) ~= "string" or type(sender) ~= "string" then return end
     local full = Share.FullName(sender)
+    if diag and diag.comm then
+        -- To check name matching from the saved data
+        diag.comm.myName = Share.MyName()
+        diag.comm.lastSender = full
+    end
     if Share.IsMe(full) then return end
     local f = {}
     for part in (text .. "~"):gmatch("([^~]*)~") do table.insert(f, part) end
