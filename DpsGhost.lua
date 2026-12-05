@@ -1267,7 +1267,7 @@ end)
 ------------------------------------------------------------------------
 
 local refreshers = {}
-local GHOST_ROWS = 5          -- ghosts shown per page in the settings window
+local GHOST_ROWS = 3          -- ghosts shown per page in the settings window
 local CONFIG_WIDTH = 560
 local GHOST_ROW_WIDTH = CONFIG_WIDTH - 36
 
@@ -2251,6 +2251,10 @@ local function BuildConfig()
         r.name:SetPoint("TOPLEFT", r, "TOPLEFT", LEFT, -8)
         r.info = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         r.info:SetPoint("TOPRIGHT", r, "TOPRIGHT", -10, -10)
+        -- A long boss name stops before the info line, ending in "..."
+        r.name:SetPoint("RIGHT", r.info, "LEFT", -10, 0)
+        r.name:SetJustifyH("LEFT")
+        r.name:SetWordWrap(false)
 
         r.bar = CreateFrame("StatusBar", nil, r)
         r.bar:SetPoint("TOPLEFT", r, "TOPLEFT", LEFT, -28)
@@ -2414,7 +2418,7 @@ local function BuildConfig()
                         where, Clock(g.duration or 0), g.date or "?"))
                 else
                     local lastWhen = last.ts and date("%m-%d %H:%M", last.ts) or (last.date or "?"):sub(6)
-                    r.info:SetText(string.format("|cffb48cff%s|r  |cff888888-  kill time %s  -  set %s  -  last kill %s|r",
+                    r.info:SetText(string.format("|cffb48cff%s|r  |cff888888-  %s  -  set %s  -  last kill %s|r",
                         where, Clock(g.duration or 0), (g.date or "?"):sub(6), lastWhen))
                 end
                 r.bar:SetMinMaxValues(0, maxDps > 0 and maxDps or 1)

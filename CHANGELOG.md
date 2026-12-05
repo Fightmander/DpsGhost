@@ -5,6 +5,9 @@
   boss, so a boss you just killed moves to the top even when its ghost won.
 - Each card also shows your last kill of that boss ("set 12-04 - last kill
   12-05 15:30") when it wasn't the kill that set the ghost.
+- Smaller settings window: 3 bosses per page instead of 5.
+- A long boss name no longer runs into the dates on its card; it ends in
+  "..." instead.
 
 ## 1.0
 First full release (no longer a beta).
