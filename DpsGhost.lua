@@ -21,6 +21,7 @@ local DEFAULTS = {
     enabled = true,
     sound = true,
     results = true,   -- show the results panel after a fight
+    share = true,     -- send your best runs to your guild and group
 }
 
 local ICON = "Interface\\Icons\\Ability_Rogue_Sprint"
@@ -721,6 +722,221 @@ local function UpdateRace()
     FeedLive(race.live, true)
 end
 
+------------------------------------------------------------------------
+-- Sharing: your best run on each boss is sent to your guild and group
+-- (addon messages, out of combat only), and theirs are kept for the
+-- Standings window. Only players with this addon take part.
+--
+-- Messages (fields split by "~"):
+--   H~<protocol>~<class>             hello: "I'm here, send me your runs"
+--   R~enc~diff~dps~dur~ts~class~type~boss~instance   one best run
+------------------------------------------------------------------------
+
+local Share = {
+    PREFIX = "DPSGHOST",
+    PROTOCOL = 1,
+    DPS_CAP = 20000,      -- anything above this is not believable; dropped
+    MAX_PLAYERS = 500,    -- players kept; the longest unseen are dropped
+    SEND_EVERY = 1.2,     -- seconds between messages (the game throttles)
+    WHISPER_AGAIN = 1800, -- re-send your runs to the same player after 30 min
+    queue = {},
+    whispered = {},       -- [player] = time we last sent them our runs
+    onChange = nil,       -- set by the Standings window to refresh itself
+}
+
+function Share.MyName()
+    local name, realm = UnitFullName and UnitFullName("player")
+    name = name or UnitName("player")
+    realm = (realm and realm ~= "") and realm or (GetNormalizedRealmName and GetNormalizedRealmName()) or ""
+    return realm ~= "" and (name .. "-" .. realm) or name
+end
+
+function Share.FullName(sender)
+    if sender:find("-", 1, true) then return sender end
+    local realm = GetNormalizedRealmName and GetNormalizedRealmName() or ""
+    return realm ~= "" and (sender .. "-" .. realm) or sender
+end
+
+function Share.MyClass()
+    local _, class = UnitClass("player")
+    return class or "WARRIOR"
+end
+
+local function Clean(s)
+    return (tostring(s or ""):gsub("[~|]", "-"))
+end
+
+-- "boss:<encounter>:<difficulty>:<spec>" -> "<encounter>:<difficulty>"
+function Share.BossKey(ghostKey)
+    local enc, diff = ghostKey:match("^boss:(%d+):(%d+):")
+    if enc then return enc .. ":" .. diff end
+end
+
+-- Your best run per boss (any spec)
+function Share.MyBest()
+    local best = {}
+    for key, g in pairs(db.ghosts) do
+        local bk = Share.BossKey(key)
+        if bk and (not best[bk] or (g.dps or 0) > (best[bk].dps or 0)) then best[bk] = g end
+    end
+    return best
+end
+
+function Share.RunMessage(bk, g)
+    local enc, diff = bk:match("^(%d+):(%d+)$")
+    return string.format("R~%s~%s~%.1f~%d~%d~%s~%s~%s~%s", enc, diff, g.dps or 0,
+        math.floor(g.duration or 0), g.ts or time(), Share.MyClass(), Clean(g.instanceType or ""),
+        Clean(g.label):sub(1, 60), Clean(g.instance):sub(1, 60))
+end
+
+function Share.GroupChannel()
+    if IsInGroup and LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then return "INSTANCE_CHAT" end
+    if IsInRaid and IsInRaid() then return "RAID" end
+    if IsInGroup and IsInGroup() then return "PARTY" end
+end
+
+function Share.Queue(msg, channel, target)
+    if not db.share or not channel then return end
+    if #Share.queue >= 400 then return end
+    table.insert(Share.queue, { msg = msg, channel = channel, target = target })
+end
+
+-- To your guild and group (or only the group): who you are, then your runs
+function Share.Announce(groupOnly)
+    if not db or not db.share then return end
+    local channels = {}
+    if not groupOnly and IsInGuild and IsInGuild() then table.insert(channels, "GUILD") end
+    local gc = Share.GroupChannel()
+    if gc then table.insert(channels, gc) end
+    local best = Share.MyBest()
+    for _, ch in ipairs(channels) do
+        Share.Queue("H~" .. Share.PROTOCOL .. "~" .. Share.MyClass(), ch)
+        for bk, g in pairs(best) do Share.Queue(Share.RunMessage(bk, g), ch) end
+    end
+    Share.lastAnnounce = GetTime()
+end
+
+-- After a kill that set a new best
+function Share.ShareRun(ghostKey)
+    local bk = Share.BossKey(ghostKey)
+    if not bk then return end
+    local g = Share.MyBest()[bk]
+    if not g then return end
+    if IsInGuild and IsInGuild() then Share.Queue(Share.RunMessage(bk, g), "GUILD") end
+    Share.Queue(Share.RunMessage(bk, g), Share.GroupChannel())
+end
+
+function Share.Send(item)
+    local send = (C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+    if not send then return end
+    local ok, res = pcall(send, Share.PREFIX, item.msg, item.channel, item.target)
+    local good = ok and (res == nil or res == true or res == 0)
+    local c = diag and diag.comm
+    if c then
+        c.sent = (c.sent or 0) + (good and 1 or 0)
+        if not good then
+            c.failed = (c.failed or 0) + 1
+            c.lastFailure = string.format("%s %s: %s", item.channel, tostring(item.target or ""), tostring(res))
+        end
+    end
+end
+
+function Share.Store(full, f)
+    local enc, diff, dps, dur, ts = tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), tonumber(f[6])
+    local class = f[7]
+    if not (enc and diff and dps and dur and ts) then return end
+    if dps <= 0 or dps > Share.DPS_CAP or dur < MIN_FIGHT or dur > 3600 then return end
+    if not (RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]) then return end
+    local p = db.standings[full]
+    if not p then
+        p = { runs = {} }
+        db.standings[full] = p
+    end
+    p.class = class
+    p.seen = time()
+    local bk = enc .. ":" .. diff
+    local old = p.runs[bk]
+    if old and old.dps >= dps then return end
+    p.runs[bk] = { dps = dps, duration = dur, ts = ts, instanceType = f[8] ~= "" and f[8] or nil,
+        label = f[9] ~= "" and f[9] or nil, instance = f[10] ~= "" and f[10] or nil }
+    return true
+end
+
+function Share.Prune()
+    local list = {}
+    for full, p in pairs(db.standings) do table.insert(list, { full = full, seen = p.seen or 0 }) end
+    if #list <= Share.MAX_PLAYERS then return end
+    table.sort(list, function(a, b) return a.seen > b.seen end)
+    for i = Share.MAX_PLAYERS + 1, #list do db.standings[list[i].full] = nil end
+end
+
+function Share.OnMessage(prefix, text, channel, sender)
+    if prefix ~= Share.PREFIX or not db then return end
+    if IsSecret(text) or IsSecret(sender) or type(text) ~= "string" or type(sender) ~= "string" then return end
+    local full = Share.FullName(sender)
+    if full == Share.MyName() then return end
+    local f = {}
+    for part in (text .. "~"):gmatch("([^~]*)~") do table.insert(f, part) end
+    local c = diag and diag.comm
+    if c then
+        c.received = (c.received or 0) + 1
+        c.lastFrom = full .. " (" .. tostring(channel) .. ")"
+    end
+    if f[1] == "H" then
+        -- Someone new (or not seen for a while): send them our runs
+        local last = Share.whispered[full]
+        if db.share and (not last or GetTime() - last > Share.WHISPER_AGAIN) then
+            Share.whispered[full] = GetTime()
+            for bk, g in pairs(Share.MyBest()) do Share.Queue(Share.RunMessage(bk, g), "WHISPER", full) end
+        end
+    elseif f[1] == "R" then
+        if Share.Store(full, f) then
+            Share.Prune()
+            if Share.onChange then Share.onChange() end
+        end
+    end
+end
+
+do
+    local reg = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
+    if reg then pcall(reg, Share.PREFIX) end
+
+    local cf = CreateFrame("Frame")
+    cf:RegisterEvent("CHAT_MSG_ADDON")
+    cf:RegisterEvent("PLAYER_ENTERING_WORLD")
+    cf:RegisterEvent("GROUP_ROSTER_UPDATE")
+    local groupSize = 0
+    cf:SetScript("OnEvent", function(self, event, a1, a2, a3, a4)
+        if event == "CHAT_MSG_ADDON" then
+            local ok, err = pcall(Share.OnMessage, a1, a2, a3, a4)
+            if not ok then DiagError("share: " .. tostring(err)) end
+        elseif event == "PLAYER_ENTERING_WORLD" then
+            if not Share.helloDone then
+                Share.helloDone = true
+                C_Timer.After(15, function() Share.Announce() end) -- once per login, after the rush
+            end
+        elseif event == "GROUP_ROSTER_UPDATE" then
+            local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+            -- Someone joined: say hello to the group (at most once a minute)
+            if n > groupSize and (not Share.lastAnnounce or GetTime() - Share.lastAnnounce > 60) then
+                C_Timer.After(5, function() Share.Announce(true) end)
+                Share.lastAnnounce = GetTime()
+            end
+            groupSize = n
+        end
+    end)
+
+    -- Send the queue slowly, and never during combat or a boss fight
+    local acc = 0
+    cf:SetScript("OnUpdate", function(self, elapsed)
+        acc = acc + elapsed
+        if acc < Share.SEND_EVERY then return end
+        acc = 0
+        if #Share.queue == 0 or fight or UnitAffectingCombat("player") then return end
+        Share.Send(table.remove(Share.queue, 1))
+    end)
+end
+
 local function SaveRun(f, dps, total, duration)
     local key = f.key
     local g = db.ghosts[key]
@@ -770,6 +986,7 @@ local function FinishFight(f)
 
     f.spells = ReadSpells() -- the spell breakdown, shown when you click the card
     local newBest, old = SaveRun(f, dps, total, dur)
+    if newBest then Share.ShareRun(f.key) end
     local cdLine = old and CompareCooldowns(f.cds, old.cds)
     if not old then
         ShowResults("Ghost set!", { 0.75, 0.6, 1 }, string.format("%s DPS on %s", Short(dps), f.label),
@@ -849,6 +1066,8 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
         for k, v in pairs(DEFAULTS) do if db[k] == nil then db[k] = v end end
         db.ghosts = db.ghosts or {}
         db.history = db.history or {}
+        db.standings = db.standings or {} -- other players' best runs, by "Name-Realm"
+        if db.standClass == nil then db.standClass = "all" end
         db.minimap = db.minimap or {}
         if db.minimap.angle == nil then db.minimap.angle = 200 end
         -- 0.1 could also record non-boss fights: records are bosses only now
@@ -869,7 +1088,7 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
         if db.listBoss == nil then db.listBoss = "all" end
         local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
         db.diag = { version = meta and meta(ADDON_NAME, "Version") or "?", started = date("%Y-%m-%d %H:%M:%S"),
-            hasDamageMeter = DM ~= nil }
+            hasDamageMeter = DM ~= nil, comm = {} }
         diag = db.diag
         if db.pos then
             race:ClearAllPoints()
@@ -1398,6 +1617,285 @@ local function ShowDetails(parent, g)
     d:Show()
 end
 
+------------------------------------------------------------------------
+-- Standings window: best runs on one boss from you and every player who
+-- shared theirs (guild and group members with this addon)
+------------------------------------------------------------------------
+
+local ToggleStandings
+do
+    local ROWS, ROW_H, WIDTH = 15, 22, 480
+    local win, page = nil, 1
+
+    local function ClassColor(class)
+        local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+        if c then return c.r, c.g, c.b end
+        return 0.8, 0.8, 0.8
+    end
+
+    local function ClassName(class)
+        return (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[class]) or class
+    end
+
+    -- Every boss with a run from you or anyone: [bossKey] = { label, instance, entries }
+    local function Collect()
+        local bosses = {}
+        local function Add(bk, e)
+            local b = bosses[bk]
+            if not b then
+                b = { entries = {} }
+                bosses[bk] = b
+            end
+            b.label = b.label or e.label
+            b.instance = b.instance or e.instance
+            table.insert(b.entries, e)
+        end
+        local me = Share.MyName()
+        for bk, g in pairs(Share.MyBest()) do
+            Add(bk, { name = me, class = Share.MyClass(), dps = g.dps or 0, duration = g.duration or 0,
+                date = g.date, label = g.label, instance = g.instance, me = true })
+        end
+        for full, p in pairs(db.standings) do
+            for bk, r in pairs(p.runs or {}) do
+                Add(bk, { name = full, class = p.class, dps = r.dps, duration = r.duration,
+                    date = r.ts and date("%Y-%m-%d", r.ts), label = r.label, instance = r.instance })
+            end
+        end
+        return bosses
+    end
+
+    local function InstanceOptions(bosses)
+        local seen, names = {}, {}
+        for _, b in pairs(bosses) do
+            local n = b.instance or "Unknown"
+            if not seen[n] then seen[n] = true table.insert(names, n) end
+        end
+        table.sort(names)
+        local opts = {}
+        for _, n in ipairs(names) do table.insert(opts, { value = n, text = n }) end
+        return opts
+    end
+
+    local function BossOptions(bosses)
+        local opts = {}
+        for bk, b in pairs(bosses) do
+            if (b.instance or "Unknown") == db.standInst then
+                table.insert(opts, { value = bk, text = b.label or ("Boss " .. bk) })
+            end
+        end
+        table.sort(opts, function(a, b) return a.text < b.text end)
+        return opts
+    end
+
+    -- Keep the chosen instance and boss valid as data comes and goes
+    local function FixSelection(bosses)
+        local insts = InstanceOptions(bosses)
+        local okInst = false
+        for _, o in ipairs(insts) do if o.value == db.standInst then okInst = true end end
+        if not okInst then db.standInst = insts[1] and insts[1].value or nil end
+        local bs = BossOptions(bosses)
+        local okBoss = false
+        for _, o in ipairs(bs) do if o.value == db.standBoss then okBoss = true end end
+        if not okBoss then db.standBoss = bs[1] and bs[1].value or nil end
+    end
+
+    local CLASS_FILTERS = {
+        { value = "all",  text = "All classes" },
+        { value = "mine", text = "My class" },
+    }
+
+    local function Build()
+        local f = CreateFrame("Frame", "DpsGhostStandings", UIParent, "BackdropTemplate")
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+        f:SetFrameStrata("DIALOG")
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        f:SetClampedToScreen(true)
+        f:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        f:SetBackdropColor(0.05, 0.04, 0.08, 0.96)
+        f:SetBackdropBorderColor(CARD_BORDER[1], CARD_BORDER[2], CARD_BORDER[3], 1)
+
+        local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -2)
+        MakeClosable(f, close)
+
+        local title = Heading(f, "Standings", 20)
+        title:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -14)
+        local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -3)
+        sub:SetText("|cffaaaaaaBest runs from players with DPS Ghost Forever in your guild and groups.|r")
+
+        local y = -62
+        local instLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        instLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 16, y - 6)
+        instLabel:SetText("Instance")
+        local instB = AddDropdown(f, 160, function() return InstanceOptions(Collect()) end,
+            function() return db.standInst or "-" end,
+            function(v) db.standInst = v db.standBoss = nil page = 1 end)
+        instB:SetPoint("LEFT", instLabel, "RIGHT", 8, 0)
+        local bossLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        bossLabel:SetPoint("LEFT", instB, "RIGHT", 14, 0)
+        bossLabel:SetText("Boss")
+        local bossB = AddDropdown(f, 180, function() return BossOptions(Collect()) end,
+            function() return db.standBoss or "-" end, function(v) db.standBoss = v page = 1 end)
+        bossB:SetPoint("LEFT", bossLabel, "RIGHT", 8, 0)
+        y = y - 30
+
+        local classLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        classLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 16, y - 6)
+        classLabel:SetText("Class")
+        local classB = AddDropdown(f, 130, function() return CLASS_FILTERS end,
+            function() return db.standClass end, function(v) db.standClass = v page = 1 end)
+        classB:SetPoint("LEFT", classLabel, "RIGHT", 8, 0)
+        local count = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, y - 8)
+        y = y - 34
+
+        local rows = {}
+        for i = 1, ROWS do
+            local r = CreateFrame("Frame", nil, f)
+            r:SetPoint("TOPLEFT", f, "TOPLEFT", 12, y)
+            r:SetSize(WIDTH - 24, ROW_H - 2)
+            r.rank = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            r.rank:SetPoint("LEFT", r, "LEFT", 0, 0)
+            r.rank:SetWidth(30)
+            r.rank:SetJustifyH("RIGHT")
+            r.bar = CreateFrame("StatusBar", nil, r)
+            r.bar:SetPoint("LEFT", r, "LEFT", 36, 0)
+            r.bar:SetPoint("RIGHT", r, "RIGHT", -96, 0)
+            r.bar:SetHeight(ROW_H - 4)
+            r.bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+            r.bar.bg = r.bar:CreateTexture(nil, "BACKGROUND")
+            r.bar.bg:SetAllPoints(r.bar)
+            r.bar.bg:SetColorTexture(1, 1, 1, 0.06)
+            r.name = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            r.name:SetPoint("LEFT", r.bar, "LEFT", 6, 0)
+            r.name:SetShadowOffset(1, -1)
+            r.dps = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            r.dps:SetPoint("RIGHT", r.bar, "RIGHT", -6, 0)
+            r.dps:SetShadowOffset(1, -1)
+            r.info = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            r.info:SetPoint("RIGHT", r, "RIGHT", 0, 0)
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", function(self)
+                if not self.e then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText(self.e.name)
+                GameTooltip:AddLine(ClassName(self.e.class), ClassColor(self.e.class))
+                GameTooltip:AddLine(string.format("%s DPS, kill time %s", Short(self.e.dps), Clock(self.e.duration)), 1, 1, 1)
+                GameTooltip:AddLine("Set on " .. (self.e.date or "?"), 0.7, 0.7, 0.7)
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            rows[i] = r
+            y = y - ROW_H
+        end
+
+        local empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+        empty:SetPoint("TOPLEFT", rows[1], "TOPLEFT", 8, -4)
+        empty:SetWidth(WIDTH - 40)
+        empty:SetJustifyH("LEFT")
+
+        y = y - 8
+        local prevB = AddButton(f, 24, "<", function() page = page - 1 RefreshConfig() end)
+        prevB:SetPoint("TOPLEFT", f, "TOPLEFT", 16, y)
+        local pageText = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        pageText:SetPoint("LEFT", prevB, "RIGHT", 6, 0)
+        local nextB = AddButton(f, 24, ">", function() page = page + 1 RefreshConfig() end)
+        nextB:SetPoint("LEFT", pageText, "RIGHT", 6, 0)
+
+        local shareB = AddButton(f, 110, "Share now", function()
+            Share.whispered = {}
+            Share.Announce()
+            Print("sharing your best runs with your guild and group.")
+        end)
+        shareB:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, y)
+        y = y - 30
+        local shareCb = AddCheck(f, 12, y, "Share my best runs with my guild and group",
+            function() return db.share end, function(v) db.share = v end)
+        y = y - 30
+
+        local list = { Refresh = function()
+            if not f:IsShown() then return end
+            local bosses = Collect()
+            FixSelection(bosses)
+            local b = db.standBoss and bosses[db.standBoss]
+            local myClass = Share.MyClass()
+            local entries = {}
+            local players = {}
+            for _, bb in pairs(bosses) do
+                for _, e in ipairs(bb.entries) do players[e.name] = true end
+            end
+            if b then
+                for _, e in ipairs(b.entries) do
+                    if db.standClass == "all" or e.class == myClass then table.insert(entries, e) end
+                end
+            end
+            table.sort(entries, function(a, c) return a.dps > c.dps end)
+            local np = 0
+            for _ in pairs(players) do np = np + 1 end
+            count:SetText(np == 1 and "1 player" or (np .. " players"))
+
+            local pages = math.max(1, math.ceil(#entries / ROWS))
+            page = math.max(1, math.min(page, pages))
+            pageText:SetText(pages > 1 and string.format("page %d / %d", page, pages) or "")
+            prevB:SetShown(pages > 1 and page > 1)
+            nextB:SetShown(pages > 1 and page < pages)
+
+            if not b then
+                empty:SetText("No runs yet. Kill a dungeon or raid boss, and runs from guild and group members with the addon show up here.")
+            elseif #entries == 0 then
+                empty:SetText("Nobody of your class has a run on this boss yet.")
+            end
+            empty:SetShown(not b or #entries == 0)
+
+            local top = entries[1] and entries[1].dps or 1
+            for i = 1, ROWS do
+                local r = rows[i]
+                local rank = (page - 1) * ROWS + i
+                local e = entries[rank]
+                r.e = e
+                if not e then
+                    r:Hide()
+                else
+                    local cr, cg, cb = ClassColor(e.class)
+                    local rc = (rank == 1 and "|cffffd100") or (rank == 2 and "|cffd8d8e8")
+                        or (rank == 3 and "|cffe0915a") or "|cff9d9d9d"
+                    r.rank:SetText(rc .. rank .. ".|r")
+                    r.bar:SetMinMaxValues(0, top)
+                    r.bar:SetValue(e.dps)
+                    r.bar:SetStatusBarColor(cr, cg, cb, e.me and 0.85 or 0.55)
+                    local short = Ambiguate and Ambiguate(e.name, "short") or e.name
+                    r.name:SetText(e.me and ("|cffffd100" .. short .. " (you)|r") or short)
+                    r.dps:SetText(Short(e.dps) .. " DPS")
+                    r.info:SetText(string.format("%s  %s", Clock(e.duration), (e.date or ""):sub(6)))
+                    r:Show()
+                end
+            end
+        end }
+        table.insert(refreshers, list)
+        Share.onChange = function() if f:IsShown() then list.Refresh() end end
+
+        f:SetSize(WIDTH, -y + 8)
+        f:SetScript("OnShow", RefreshConfig)
+        f:HookScript("OnHide", function() if dropMenu then dropMenu:Hide() end end)
+        f:Hide()
+        return f
+    end
+
+    ToggleStandings = function()
+        win = win or Build()
+        if win:IsShown() then win:Hide() else win:Show() end
+    end
+end
+
 local function BuildConfig()
     -- WoW's portrait window (round icon in the corner); plain window as fallback
     local ok, f = pcall(CreateFrame, "Frame", "DpsGhostConfig", UIParent, "PortraitFrameTemplate")
@@ -1512,6 +2010,8 @@ local function BuildConfig()
     move:SetPoint("LEFT", test, "RIGHT", 8, 0)
     move.Refresh = function(self) self:SetText(unlocked and "Lock bars" or "Move bars") end
     table.insert(refreshers, move)
+    local standB = AddButton(f, 120, "Standings", function() ToggleStandings() end)
+    standB:SetPoint("LEFT", move, "RIGHT", 8, 0)
     y = y - 34
     Divider(f, y)
     y = y - 10
@@ -1936,6 +2436,8 @@ SlashCmdList["DPSGHOST"] = function(msg)
         ToggleConfig()
     elseif cmd == "test" then
         StartTest()
+    elseif cmd == "standings" then
+        ToggleStandings()
     elseif cmd == "unlock" then
         SetUnlocked(true)
     elseif cmd == "lock" then
@@ -1964,6 +2466,7 @@ SlashCmdList["DPSGHOST"] = function(msg)
         Print("/ghost - open settings (or left-click the minimap button)")
         Print("/ghost test - preview the race")
         Print("/ghost list - your best runs")
+        Print("/ghost standings - best runs from your guild and groups")
         Print("/ghost unlock | lock - move the race bars")
         Print("/ghost sound - toggle the new-best sound")
         Print("/ghost minimap - show or hide the minimap button")

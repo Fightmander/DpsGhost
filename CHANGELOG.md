@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+- Standings: a new window (Standings button in the settings, or
+  `/ghost standings`) ranks your best run on a boss against everyone in your
+  guild and groups who has DPS Ghost Forever. Pick the instance and boss, and
+  show all classes or only your class.
+- Your best runs are shared with your guild and group (out of combat, a few
+  messages at a time). Turn it off in the Standings window.
+
 ## 0.14 (beta)
 - Renamed to DPS Ghost Forever (addon list, settings window and minimap
   tooltip). Your ghosts and settings are kept.
