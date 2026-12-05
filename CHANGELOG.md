@@ -5,6 +5,8 @@
   they read clearly on the bars.
 - The settings window, the spell breakdown and the results panel can now be
   closed during combat, with their X button or with Escape.
+- The results panel after a kill now shows where the race bars were, instead
+  of lower down over the action bars.
 
 ## 0.13 (beta)
 - Damage by spell: click a boss's card in the settings window to open a

@@ -401,6 +401,14 @@ local function ShowResults(headline, color, line1, line2, line3)
     results.line1:SetText(line1 or "")
     results.line2:SetText(line2 or "")
     results.line3:SetText(line3 or "")
+    -- The race bars hide when the fight ends: take their place then, so the
+    -- panel shows where the bars were, not below the empty space.
+    results:ClearAllPoints()
+    if race:IsShown() then
+        results:SetPoint("TOP", race, "BOTTOM", 0, -8)
+    else
+        results:SetPoint("TOP", race, "TOP", 0, 0)
+    end
     results:Show()
     results.hideAt = GetTime() + 20
 end
