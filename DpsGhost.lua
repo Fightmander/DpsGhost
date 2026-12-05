@@ -2403,8 +2403,20 @@ local function BuildConfig()
                 local where = g.instance
                     or (g.instanceType == "raid" and "Raid")
                     or (g.instanceType == "party" and "Dungeon") or "?"
-                r.info:SetText(string.format("|cffb48cff%s|r  |cff888888-  kill time %s  -  %s|r",
-                    where, Clock(g.duration or 0), g.date or "?"))
+                -- When your latest kill didn't set the ghost, show both dates
+                -- (saved data doesn't keep the two as one table, so compare times)
+                local h = db.history[e.key]
+                local last = h and h[1]
+                local lastIsGhost = not last or (last.ts and last.ts == g.ts)
+                    or (not last.ts and last.date == g.date)
+                if lastIsGhost then
+                    r.info:SetText(string.format("|cffb48cff%s|r  |cff888888-  kill time %s  -  %s|r",
+                        where, Clock(g.duration or 0), g.date or "?"))
+                else
+                    local lastWhen = last.ts and date("%m-%d %H:%M", last.ts) or (last.date or "?"):sub(6)
+                    r.info:SetText(string.format("|cffb48cff%s|r  |cff888888-  kill time %s  -  set %s  -  last kill %s|r",
+                        where, Clock(g.duration or 0), (g.date or "?"):sub(6), lastWhen))
+                end
                 r.bar:SetMinMaxValues(0, maxDps > 0 and maxDps or 1)
                 r.bar:SetValue(g.dps or 0)
                 r.bar.text:SetText(string.format("|cffffd100%s DPS|r  (%s damage)", Short(g.dps or 0), Short(g.total or 0)))
