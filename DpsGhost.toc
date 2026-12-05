@@ -1,5 +1,5 @@
 ## Interface: 16001
-## Title: DPS Ghost
+## Title: DPS Ghost Forever
 ## Notes: Race your best damage on every boss, like a ghost car in a racing game. /ghost for options.
 ## Author: fightmander
 ## Version: 0.13

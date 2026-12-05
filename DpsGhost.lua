@@ -1000,7 +1000,7 @@ mm:SetScript("OnClick", function(self, button)
 end)
 mm:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-    GameTooltip:AddLine("DPS Ghost")
+    GameTooltip:AddLine("DPS Ghost Forever")
     GameTooltip:AddLine("|cffffffffLeft-click:|r settings", 0.8, 0.8, 0.8)
     GameTooltip:AddLine("|cffffffffRight-click:|r test race", 0.8, 0.8, 0.8)
     GameTooltip:AddLine("|cffffffffDrag:|r move this button", 0.8, 0.8, 0.8)
@@ -1417,11 +1417,11 @@ local function BuildConfig()
 
     -- Title in the title bar
     if f.SetTitle then
-        f:SetTitle("DPS Ghost")
+        f:SetTitle("DPS Ghost Forever")
     else
         local title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         if not f.TitleText then title:SetPoint("TOP", f, "TOP", 0, -6) end
-        title:SetText("DPS Ghost")
+        title:SetText("DPS Ghost Forever")
     end
 
     -- Round portrait with the addon's icon

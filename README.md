@@ -1,4 +1,4 @@
-# DPS Ghost (beta)
+# DPS Ghost Forever (beta)
 
 A World of Warcraft: WoW Forever addon that lets you **race your own best
 damage on every boss**, like the ghost car in a racing game.
