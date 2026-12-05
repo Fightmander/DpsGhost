@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 1.0
+First full release (no longer a beta).
 - Standings: a new window (Standings button in the settings, or
   `/ghost standings`) ranks your best run on a boss against everyone in your
   guild and groups who has DPS Ghost Forever. Pick the instance and boss, and

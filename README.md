@@ -1,4 +1,4 @@
-# DPS Ghost Forever (beta)
+# DPS Ghost Forever
 
 A World of Warcraft: WoW Forever addon that lets you **race your own best
 damage on every boss**, like the ghost car in a racing game.
@@ -18,6 +18,9 @@ damage on every boss**, like the ghost car in a racing game.
 - Click a boss in the settings window to see that kill's **damage by spell**,
   like a damage meter: each spell's damage and share of your total, pet
   damage in green.
+- **Standings**: your best run on each boss is shared with your guild and
+  group (out of combat), and theirs with you. The Standings window ranks
+  everyone with the addon per boss, for all classes or only yours.
 
 During combat WoW Forever hides exact damage numbers from addons. DPS Ghost
 hands your damage straight to the bar, which the game draws, so it never reads
@@ -30,23 +33,24 @@ fight.
 - `/ghost` or left-click the minimap button: settings and your list of ghosts.
 - `/ghost test` or right-click the minimap button: preview the race.
 - `/ghost list`: all your best runs.
+- `/ghost standings`: best runs from your guild and groups.
 - `/ghost unlock` / `/ghost lock`: move the race bars.
 - `/ghost probe`: record what the damage meter API returns (for bug reports).
 - `/ghost reset`: delete all ghosts.
 
-## Beta status
+## Reporting problems
 
-The live bar relies on WoW Forever's damage meter API during combat, which
-hasn't been confirmed on every boss yet. Please report anything odd, with the
-output of `/ghost probe`.
+The live bar relies on WoW Forever's damage meter API during combat. If
+something looks off, type `/ghost probe`, then `/reload`, and report it.
 
 ## Releasing
 
-Push a version tag. Tags containing `beta` are published as betas:
+Push an annotated version tag. Tags containing `beta` are published as
+betas, others as releases:
 
 ```
-git tag v0.3.0-beta
-git push origin v0.3.0-beta
+git tag -a v1.0.0 -m "1.0"
+git push origin v1.0.0
 ```
 
 ## License
