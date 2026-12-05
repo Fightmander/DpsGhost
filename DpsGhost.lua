@@ -1446,6 +1446,7 @@ local function AddDropdown(parent, width, getOptions, get, set)
     b.text:SetPoint("LEFT", b, "LEFT", 10, 0)
     b.text:SetPoint("RIGHT", b, "RIGHT", -24, 0)
     b.text:SetJustifyH("LEFT")
+    b.text:SetWordWrap(false) -- a long choice ends in "..." instead of a second line
     b.arrow = b:CreateTexture(nil, "OVERLAY")
     b.arrow:SetSize(16, 16)
     b.arrow:SetPoint("RIGHT", b, "RIGHT", -5, -1)
