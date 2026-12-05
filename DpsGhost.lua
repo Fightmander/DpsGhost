@@ -751,10 +751,25 @@ function Share.MyName()
     return realm ~= "" and (name .. "-" .. realm) or name
 end
 
+-- The sender as the game gives it; that's also what whispers need
 function Share.FullName(sender)
-    if sender:find("-", 1, true) then return sender end
-    local realm = GetNormalizedRealmName and GetNormalizedRealmName() or ""
-    return realm ~= "" and (sender .. "-" .. realm) or sender
+    return sender
+end
+
+-- WoW Forever writes the same character as "Drog Mander" in one place and
+-- "Drog-Mander" in another: compare names without spaces and dashes
+local function NameKey(s)
+    return (tostring(s or ""):gsub("[%s%-]", ""):lower())
+end
+
+function Share.IsMe(name)
+    local k = NameKey(name)
+    return k == NameKey(Share.MyName()) or k == NameKey(UnitName("player"))
+end
+
+-- How a name is shown in the Standings
+function Share.Display(name)
+    return (tostring(name):gsub("%-", " "))
 end
 
 function Share.MyClass()
@@ -874,7 +889,7 @@ function Share.OnMessage(prefix, text, channel, sender)
     if prefix ~= Share.PREFIX or not db then return end
     if IsSecret(text) or IsSecret(sender) or type(text) ~= "string" or type(sender) ~= "string" then return end
     local full = Share.FullName(sender)
-    if full == Share.MyName() then return end
+    if Share.IsMe(full) then return end
     local f = {}
     for part in (text .. "~"):gmatch("([^~]*)~") do table.insert(f, part) end
     local c = diag and diag.comm
@@ -1582,6 +1597,7 @@ local function ShowDetails(parent, g)
     details = details or BuildDetails(parent)
     local d = details
     if d:IsShown() and d.g == g then d:Hide() return end
+    if Share.win then Share.win:Hide() end -- they share the spot beside the window
     d.g = g
     d.title:SetText(g.label or "?")
     d.sub:SetText(string.format("|cffffd100%s DPS|r  |cff888888-  %s damage  -  kill time %s  -  %s|r",
@@ -1656,6 +1672,8 @@ do
                 date = g.date, label = g.label, instance = g.instance, me = true })
         end
         for full, p in pairs(db.standings) do
+            -- Your own runs echoed back by an earlier version: drop them
+            if Share.IsMe(full) then db.standings[full] = nil p = { runs = {} } end
             for bk, r in pairs(p.runs or {}) do
                 Add(bk, { name = full, class = p.class, dps = r.dps, duration = r.duration,
                     date = r.ts and date("%Y-%m-%d", r.ts), label = r.label, instance = r.instance })
@@ -1787,7 +1805,7 @@ do
             r:SetScript("OnEnter", function(self)
                 if not self.e then return end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:SetText(self.e.name)
+                GameTooltip:SetText(Share.Display(self.e.name))
                 GameTooltip:AddLine(ClassName(self.e.class), ClassColor(self.e.class))
                 GameTooltip:AddLine(string.format("%s DPS, kill time %s", Short(self.e.dps), Clock(self.e.duration)), 1, 1, 1)
                 GameTooltip:AddLine("Set on " .. (self.e.date or "?"), 0.7, 0.7, 0.7)
@@ -1872,8 +1890,8 @@ do
                     r.bar:SetMinMaxValues(0, top)
                     r.bar:SetValue(e.dps)
                     r.bar:SetStatusBarColor(cr, cg, cb, e.me and 0.85 or 0.55)
-                    local short = Ambiguate and Ambiguate(e.name, "short") or e.name
-                    r.name:SetText(e.me and ("|cffffd100" .. short .. " (you)|r") or short)
+                    local shown = Share.Display(e.name)
+                    r.name:SetText(e.me and ("|cffffd100" .. shown .. " (you)|r") or shown)
                     r.dps:SetText(Short(e.dps) .. " DPS")
                     r.info:SetText(string.format("%s  %s", Clock(e.duration), (e.date or ""):sub(6)))
                     r:Show()
@@ -1892,7 +1910,20 @@ do
 
     ToggleStandings = function()
         win = win or Build()
-        if win:IsShown() then win:Hide() else win:Show() end
+        Share.win = win
+        if win:IsShown() then win:Hide() return end
+        -- Beside the settings window when it's open (in the spell
+        -- breakdown's place), otherwise in the middle of the screen
+        win:ClearAllPoints()
+        win.docked = config and config:IsShown()
+        if win.docked then
+            if details then details:Hide() end
+            win:SetPoint("TOPLEFT", config, "TOPRIGHT", 4, 0)
+        else
+            win:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+        end
+        win:Show()
+        win:Raise()
     end
 end
 
@@ -2100,7 +2131,10 @@ local function BuildConfig()
         bossLabel:SetShown(active)
         bossB:SetShown(active)
     end })
-    f:HookScript("OnHide", function() if dropMenu then dropMenu:Hide() end end)
+    f:HookScript("OnHide", function()
+        if dropMenu then dropMenu:Hide() end
+        if Share.win and Share.win.docked then Share.win:Hide() end -- it sits beside this window
+    end)
     y = y - 32
 
     -- One row per ghost: name and details, a DPS bar (scaled to your best
