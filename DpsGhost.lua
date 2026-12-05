@@ -1355,9 +1355,16 @@ local function SortedGhosts()
             table.insert(list, { key = key, g = g })
         end
     end
+    -- Newest / oldest go by your latest kill of each boss, not by when its
+    -- ghost was set: a kill where the ghost won still counts as recent
+    for _, e in ipairs(list) do
+        local h = db.history[e.key]
+        e.last = When((h and h[1]) or e.g)
+    end
     local s = db.listSort
     table.sort(list, function(a, b)
-        if s == "oldest" then return When(a.g) < When(b.g) end
+        if s == "oldest" then return a.last < b.last end
+        if s == "newest" then return a.last > b.last end
         if s == "dps" then return (a.g.dps or 0) > (b.g.dps or 0) end
         if s == "instance" then
             -- Same instance together (A-Z, unknown last), then oldest kill first

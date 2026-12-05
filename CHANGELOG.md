@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Sort "Newest first" / "Oldest first" now goes by your latest kill of each
+  boss, so a boss you just killed moves to the top even when its ghost won.
+
 ## 1.0
 First full release (no longer a beta).
 - Standings: a new window (Standings button in the settings, or
