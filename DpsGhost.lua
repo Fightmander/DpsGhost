@@ -375,8 +375,20 @@ results.line3 = results:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall
 results.line3:SetPoint("TOP", results.line2, "BOTTOM", 0, -6)
 results.line3:SetWidth(320)
 
+-- Blizzard's close buttons go through the UI panel manager, which can refuse
+-- to act in combat; our windows aren't protected, so just hide them directly.
+-- Escape closes them too.
+local function MakeClosable(frame, closeButton)
+    if closeButton then
+        closeButton:SetScript("OnClick", function() frame:Hide() end)
+    end
+    local name = frame:GetName()
+    if name and UISpecialFrames then table.insert(UISpecialFrames, name) end
+end
+
 local close = CreateFrame("Button", nil, results, "UIPanelCloseButton")
 close:SetPoint("TOPRIGHT", 2, 2)
+MakeClosable(results, close)
 
 local function ShowResults(headline, color, line1, line2, line3)
     if not db.results then
@@ -1262,6 +1274,7 @@ local function BuildDetails(parent)
 
     local close = CreateFrame("Button", nil, d, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", d, "TOPRIGHT", -2, -2)
+    MakeClosable(d, close)
 
     d.title = Heading(d, "", 18)
     d.title:SetPoint("TOPLEFT", d, "TOPLEFT", 14, -12)
@@ -1392,6 +1405,7 @@ local function BuildConfig()
     f:SetScript("OnDragStop", f.StopMovingOrSizing)
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
+    MakeClosable(f, f.CloseButton or _G["DpsGhostConfigCloseButton"])
 
     -- Title in the title bar
     if f.SetTitle then

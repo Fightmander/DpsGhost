@@ -3,6 +3,8 @@
 ## Unreleased
 - Damage by spell: spell names and amounts are brighter, with a shadow, so
   they read clearly on the bars.
+- The settings window, the spell breakdown and the results panel can now be
+  closed during combat, with their X button or with Escape.
 
 ## 0.13 (beta)
 - Damage by spell: click a boss's card in the settings window to open a
