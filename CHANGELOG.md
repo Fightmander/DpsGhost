@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Two bosses pulled at once: the race no longer stops (and records the wrong
+  boss) when the first one dies. It keeps going until both are dead, then
+  shows "Two bosses at once - not counted": the game gives one damage total
+  for the whole fight, so it can't be split fairly between the bosses.
+
 ## 1.1
 - Sort "Newest first" / "Oldest first" now goes by your latest kill of each
   boss, so a boss you just killed moves to the top even when its ghost won.

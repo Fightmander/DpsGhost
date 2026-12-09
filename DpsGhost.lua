@@ -489,6 +489,24 @@ end
 
 local function BossStart(encounterID, name, difficultyID)
     if not db.enabled then return end
+    -- A second boss pulled while the first is still up: one fight with two
+    -- bosses. The game's damage meter gives one total for the whole fight,
+    -- so it can't be split per boss: the race goes on until both are dead,
+    -- and the result isn't saved as a ghost.
+    -- (A fight left over from over 15 minutes ago lost its end event: drop it.)
+    if fight and GetTime() - fight.start > 900 then
+        fight = nil
+        race:Hide()
+    end
+    if fight then
+        if not fight.open[encounterID] then
+            fight.open[encounterID] = true
+            fight.multi = true
+            fight.label = fight.label .. " + " .. (name or ("Boss " .. encounterID))
+            race.title:SetText(fight.label)
+        end
+        return
+    end
     local instName, instType = GetInstanceInfo()
     if IsSecret(instName) then instName = nil end
     if IsSecret(instType) or (instType ~= "party" and instType ~= "raid") then
@@ -501,6 +519,7 @@ local function BossStart(encounterID, name, difficultyID)
         instance = instName,     -- e.g. "Stratholme"
         instanceType = instType, -- "party" (dungeon) or "raid"
         cds = {}, -- cooldowns used: { t = seconds into the fight, id = spellID }
+        open = { [encounterID] = true }, -- bosses in this fight not yet killed or reset
     }
     race.title:SetText(fight.label)
     race:Show()
@@ -689,15 +708,16 @@ local function UpdateRace()
     race.timer:SetText(Clock(elapsed))
 
     local g = testRace and testRace.ghost or Ghost(f.key)
+    if f.multi then g = nil end -- two bosses: no single ghost to race
 
     -- Timeline covers the ghost's whole fight (or a minute+ with no ghost)
     local span = g and math.max(g.duration or 0, elapsed) * 1.05 or math.max(60, elapsed * 1.25)
     DrawTimeline(g and g.cds, f.cds, elapsed, span)
 
     if not g then
-        race.ghost.value:SetText("no ghost yet")
+        race.ghost.value:SetText(f.multi and "two bosses at once" or "no ghost yet")
         race.ghost:SetValue(0)
-        race.live.value:SetText("set one this fight")
+        race.live.value:SetText(f.multi and "not counted" or "set one this fight")
         race.live:SetValue(0)
         if not testRace then FeedLive(probeBar, false) end
         return
@@ -1007,6 +1027,14 @@ local function FinishFight(f)
     if dur < MIN_FIGHT then return end -- too short to count
     local dps = total / dur
 
+    if f.multi then
+        ShowResults("Two bosses at once - not counted", { 0.7, 0.7, 0.7 },
+            string.format("%s DPS over %s on %s", Short(dps), Clock(dur), f.label),
+            "The game gives one damage total for both bosses.",
+            "Pull one boss at a time to set or race a ghost.")
+        return
+    end
+
     if not f.success then
         ShowResults("Wipe - not counted", { 1, 0.4, 0.4 },
             string.format("%s DPS over %s", Short(dps), Clock(dur)), "Only kills set ghosts.")
@@ -1131,11 +1159,14 @@ ev:SetScript("OnEvent", function(self, event, a1, a2, a3, a4, a5)
         BossStart(a1, a2, a3)
         ScanPotions() -- learn the potions you're carrying into the fight
     elseif event == "ENCOUNTER_END" then
-        if fight then
+        if fight and fight.open[a1] then
+            fight.open[a1] = nil
+            if a5 ~= 1 then fight.wiped = true end
+            if next(fight.open) then return end -- another boss is still up
             local f = fight
             fight = nil
             race:Hide()
-            f.success = (a5 == 1)
+            f.success = not f.wiped
             f.endTime = GetTime()
             C_Timer.After(1, function() FinishFight(f) end) -- let the meter settle
         end
