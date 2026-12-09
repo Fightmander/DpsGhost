@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
 - Two bosses pulled at once: the race no longer stops (and records the wrong
   boss) when the first one dies. It keeps going until both are dead, then
   shows "Two bosses at once - not counted": the game gives one damage total

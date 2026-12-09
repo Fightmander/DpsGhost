@@ -2,7 +2,7 @@
 ## Title: DPS Ghost Forever
 ## Notes: Race your best damage on every boss, like a ghost car in a racing game. /ghost for options.
 ## Author: fightmander
-## Version: 1.1
+## Version: 1.1.1
 ## IconTexture: Interface\Icons\Ability_Rogue_Sprint
 ## SavedVariablesPerCharacter: DpsGhostDB
 ## X-Curse-Project-ID: 1850126
