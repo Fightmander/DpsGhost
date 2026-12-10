@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2
 - The race box no longer has a border.
 
 ## 1.1.1
