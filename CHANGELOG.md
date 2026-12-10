@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- The race box no longer has a border.
+
 ## 1.1.1
 - Two bosses pulled at once: the race no longer stops (and records the wrong
   boss) when the first one dies. It keeps going until both are dead, then
