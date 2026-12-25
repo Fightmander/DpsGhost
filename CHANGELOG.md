@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.3
 - Extra mobs pulled during a boss: no more "No result" when they keep you in
   combat after the kill. The addon now waits for combat to end, then uses the
   game's own record of the boss fight. If the game only has one total for the
