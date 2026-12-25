@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Extra mobs pulled during a boss: no more "No result" when they keep you in
+  combat after the kill. The addon now waits for combat to end, then uses the
+  game's own record of the boss fight. If the game only has one total for the
+  boss and the other mobs, it says "Other mobs - not counted".
+
 ## 1.1.2
 - The race box no longer has a border.
 

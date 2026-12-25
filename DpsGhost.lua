@@ -114,6 +114,53 @@ local function ReadFinishedFight()
     return nil
 end
 
+-- When other mobs kept you in combat after the boss died, "current" may be
+-- the leftover mobs or the whole pull. Look through the meter's recorded
+-- fights for the one that is just the boss: same length as the encounter.
+local BossSession = {}
+
+-- ID of the newest recorded fight, noted when the boss is pulled
+function BossSession.LastID()
+    if not (DM and DM.GetAvailableCombatSessions) then return nil end
+    local ok, list = pcall(DM.GetAvailableCombatSessions)
+    local last = ok and type(list) == "table" and list[#list]
+    local id = last and last.sessionID
+    if id == nil or IsSecret(id) then return nil end
+    return id
+end
+
+-- Returns your total and the session ID, or nil if no fight matches
+function BossSession.Find(f, encounterDur)
+    if not (DM and DM.GetAvailableCombatSessions and DM.GetCombatSessionFromID) then return nil end
+    local ok, list = pcall(DM.GetAvailableCombatSessions)
+    if not ok or type(list) ~= "table" then return nil end
+    local seen, bestTotal, bestID, bestScore = {}, nil, nil, nil
+    for i = math.max(1, #list - 9), #list do
+        local id, name = list[i].sessionID, list[i].name
+        if id ~= nil and not IsSecret(id) and (not f.lastSession or id >= f.lastSession) then
+            local ok2, s = pcall(DM.GetCombatSessionFromID, id, TYPE_DAMAGE)
+            local src = ok2 and MySource(s) or nil
+            local total = src and src.totalAmount
+            local dur = ok2 and type(s) == "table" and s.durationSeconds or nil
+            if dur == nil or IsSecret(dur) then dur = list[i].durationSeconds end
+            if dur ~= nil and IsSecret(dur) then dur = nil end
+            if name ~= nil and IsSecret(name) then name = nil end
+            table.insert(seen, string.format("%s=%s", tostring(name), dur and string.format("%.0fs", dur) or "?"))
+            if total ~= nil and not IsSecret(total) and total > 0 and dur
+                and dur <= encounterDur + 4 and dur >= encounterDur * 0.8 - 2 then
+                -- Closest length wins; the boss's name on it settles it
+                local named = type(name) == "string" and name:find(f.label, 1, true)
+                local score = math.abs(dur - encounterDur) - (named and 1000 or 0)
+                if not bestScore or score < bestScore then
+                    bestTotal, bestID, bestScore = total, id, score
+                end
+            end
+        end
+    end
+    Diag("lateFight", string.format("%s: %.0fs encounter, sessions %s", f.label, encounterDur, table.concat(seen, ", ")))
+    return bestTotal, bestID
+end
+
 -- Field names of a table, for diagnostics when the meter answers in an
 -- unexpected shape
 local function KeysOf(t)
@@ -128,11 +175,17 @@ end
 -- damage meter's spell view. Read after combat, when the values are no
 -- longer hidden. Returns { {id, amt, pet}, ... } biggest first, or nil.
 local SPELLS_KEPT = 20
-local function ReadSpells()
+local function ReadSpells(sessionID)
     if not DM then Diag("spells", "no damage meter") return nil end
     local guid = UnitGUID("player")
     local src, from
-    if DM.GetCombatSessionSourceFromType then
+    if sessionID then
+        -- One particular recorded fight; never mix in another one's spells
+        if not DM.GetCombatSessionSourceFromID then return nil end
+        local ok, s = pcall(DM.GetCombatSessionSourceFromID, sessionID, TYPE_DAMAGE, guid)
+        if not ok or type(s) ~= "table" then return nil end
+        src, from = s, "boss session"
+    elseif DM.GetCombatSessionSourceFromType then
         local ok, s = pcall(DM.GetCombatSessionSourceFromType, SESSION_CURRENT, TYPE_DAMAGE, guid)
         if ok and type(s) == "table" then src, from = s, "type" else DiagError("SourceFromType: " .. tostring(s)) end
     end
@@ -518,6 +571,7 @@ local function BossStart(encounterID, name, difficultyID)
         instance = instName,     -- e.g. "Stratholme"
         instanceType = instType, -- "party" (dungeon) or "raid"
         cds = {}, -- cooldowns used: { t = seconds into the fight, id = spellID }
+        lastSession = BossSession.LastID(),
         open = { [encounterID] = true }, -- bosses in this fight not yet killed or reset
     }
     race.title:SetText(fight.label)
@@ -1006,17 +1060,41 @@ local function SaveRun(f, dps, total, duration)
 end
 
 local function FinishFight(f)
-    -- Damage stays hidden until you leave combat, so wait for that (max 15s)
-    if UnitAffectingCombat("player") and (f.waits or 0) < 30 then
+    -- Damage stays hidden until combat ends. Other mobs pulled during the
+    -- boss can keep that going long after the kill, so wait as long as it
+    -- takes (up to 10 min). Out of combat but still hidden (you died and the
+    -- group fights on): keep trying for another minute.
+    local inCombat = UnitAffectingCombat("player")
+    local total, meterDur, from
+    if not inCombat then total, meterDur, from = ReadFinishedFight() end
+    if not total then
         f.waits = (f.waits or 0) + 1
-        C_Timer.After(0.5, function() FinishFight(f) end)
-        return
+        if not inCombat then f.idleWaits = (f.idleWaits or 0) + 1 end
+        if f.waits < 1200 and (f.idleWaits or 0) < 120 then
+            if f.waits == 6 and not fight then
+                ShowResults(f.success and "Boss down!" or "Fight over", { 0.75, 0.6, 1 },
+                    "Your result shows when combat ends.", "The game hides damage until then.")
+            end
+            C_Timer.After(0.5, function() FinishFight(f) end)
+            return
+        end
     end
 
-    local total, _, from = ReadFinishedFight()
     local dur = f.endTime - f.start -- the encounter's own length
-    Diag("lastFight", string.format("%s: %s, %s, total %s, %.0fs, read from %s, %d cooldown marks",
-        date("%H:%M:%S"), f.label, f.success and "kill" or "wipe", tostring(total), dur, tostring(from), #f.cds))
+    -- Fought on for a while after the boss: use the boss's own record. If
+    -- there is none, the total includes the other mobs, so it can't count.
+    local sessionID, mixed
+    if total and GetTime() - f.endTime > 6 then
+        local bossTotal, id = BossSession.Find(f, dur)
+        if bossTotal then
+            total, sessionID, from = bossTotal, id, "boss session"
+        else
+            mixed = true
+        end
+    end
+    Diag("lastFight", string.format("%s: %s, %s, total %s, %.0fs, read from %s, %d cooldown marks%s",
+        date("%H:%M:%S"), f.label, f.success and "kill" or "wipe", tostring(total), dur, tostring(from), #f.cds,
+        mixed and ", mixed with other mobs" or ""))
 
     if not total then
         ShowResults("No result", { 0.7, 0.7, 0.7 }, "The game didn't share your damage for this fight.",
@@ -1025,6 +1103,17 @@ local function FinishFight(f)
     end
     if dur < MIN_FIGHT then return end -- too short to count
     local dps = total / dur
+    if mixed and f.success and not f.multi then
+        ShowResults("Other mobs - not counted", { 0.7, 0.7, 0.7 },
+            meterDur and meterDur > 0 and string.format("%s DPS over the whole pull (%s)", Short(total / meterDur), Clock(meterDur))
+                or f.label,
+            "The game gave one total for the boss and the other mobs.")
+        return
+    end
+    if mixed then -- multi-boss or wipe: show the average over the whole pull
+        if not (meterDur and meterDur > 0) then meterDur = GetTime() - f.start end
+        dps, dur = total / meterDur, meterDur
+    end
 
     if f.multi then
         ShowResults("Two bosses at once - not counted", { 0.7, 0.7, 0.7 },
@@ -1040,7 +1129,7 @@ local function FinishFight(f)
         return
     end
 
-    f.spells = ReadSpells() -- the spell breakdown, shown when you click the card
+    f.spells = ReadSpells(sessionID) -- the spell breakdown, shown when you click the card
     local newBest, old = SaveRun(f, dps, total, dur)
     if newBest then Share.ShareRun(f.key) end
     local cdLine = old and CompareCooldowns(f.cds, old.cds)
